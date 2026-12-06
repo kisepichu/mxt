@@ -213,6 +213,41 @@ fn a_jump_inside_a_direct_message_the_person_never_joined_does_not_repeat_its_no
     assert_eq!(status(&app), None);
 }
 
+/// `!b` as a direct message whose other person never joined.
+fn with_never_joined_b() -> App {
+    let mut app = app();
+    app.update(Msg::RoomUpserted(invited_bot(
+        room(B, 20, 0),
+        Some("2026-03-01"),
+    )));
+    app
+}
+
+#[test]
+fn a_jump_into_a_direct_message_the_person_never_joined_says_so() {
+    // An entry without an event: `!b` was left before any message loaded.
+    let mut app = with_never_joined_b();
+    keys(&mut app, ":open b:ex<CR>:open a:ex<CR><C-o>");
+    assert_eq!(open_room(&app), B);
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+}
+
+#[test]
+fn the_never_joined_note_comes_back_once_a_jumps_message_loads() {
+    let mut app = with_never_joined_b();
+    keys(&mut app, ":open b:ex<CR>");
+    load(&mut app, B, msgs(1..=5));
+    // An entry on message 4, which the new timeline has to load.
+    keys(&mut app, "k:open a:ex<CR><C-o>");
+    assert_eq!(open_room(&app), B);
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    load(&mut app, B, msgs(1..=5));
+    assert_eq!(cursor_body(&app), body(4));
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+}
+
 #[test]
 fn a_jump_after_going_back_drops_the_newer_entries() {
     let mut app = opened_with(10);
@@ -463,7 +498,12 @@ fn wait_for_time(entries: Vec<TimelineEntry>) -> (App, Vec<Effect>) {
     load(&mut app, C, entries);
     let mut effects = Vec::new();
     let target = WaitTarget::Time(Timestamp::from_millis(T));
-    app.place_or_wait(target, AfterGone::NotLoaded(Sought::Link), &mut effects);
+    app.place_or_wait(
+        target,
+        AfterGone::NotLoaded(Sought::Link),
+        false,
+        &mut effects,
+    );
     (app, effects)
 }
 /// Whether the status line says, as an error, that the linked message is

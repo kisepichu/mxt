@@ -294,6 +294,30 @@ fn a_linked_message_loads_until_it_arrives() {
 }
 
 #[test]
+fn the_never_joined_note_comes_back_once_a_linked_message_loads() {
+    let mut app = on(vec![link("this", TO_5_OF_B)]);
+    app.update(Msg::RoomUpserted(invited_bot(
+        room(B, 20, 0),
+        Some("2026-03-01"),
+    )));
+    assert_eq!(
+        gx(&mut app),
+        vec![unsubscribe(C), subscribe(B), locate(B, 5)]
+    );
+    assert_eq!(status(&app), Some(LOADING));
+    load(&mut app, B, msgs(6..=17));
+    app.update(located(B, 5, EventPlace::Main));
+    assert_eq!(status(&app), Some(LOADING));
+    app.update(Msg::Timeline {
+        timeline: main_of(B),
+        diffs: vec![TimelineDiff::PushFront(msg(5))],
+    });
+    assert_eq!(cursor_body(&app), body(5));
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+}
+
+#[test]
 fn a_linked_message_that_does_not_come_is_not_loaded() {
     // The start loads without it, and the grace period passes.
     let mut app = linked_to_5_of_b();

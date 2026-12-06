@@ -168,7 +168,9 @@ impl App {
     /// Opens the room with `id` as `room.open` does.
     pub(super) fn open_id(&mut self, id: &RoomId, effects: &mut Vec<Effect>) {
         match self.rooms.position(id) {
-            Some(index) => self.open_at(index, RoomSwitch::Recorded, effects),
+            Some(index) => {
+                self.open_at(index, RoomSwitch::Recorded, effects);
+            }
             None => self.set_status(StatusKind::Error, NO_MATCHING_ROOM),
         }
     }
@@ -183,12 +185,18 @@ impl App {
     /// its place only shifts it (see `rooms_moved`). An open room only gets
     /// the focus. This is the one place where the open room becomes another
     /// room, so a recorded switch puts the position before it into the jump
-    /// list whichever action or answer opens the room (design, "Jump
     /// list"), and a room whose summary has an `invitee` says so (design,
     /// "Direct messages the other person never joined") on every opening,
     /// also of the open room by an action or an answer, but not on a move
-    /// of the jump list inside the open room.
-    pub(super) fn open_at(&mut self, index: usize, switch: RoomSwitch, effects: &mut Vec<Effect>) {
+    /// of the jump list inside the open room. Whether it said the note,
+    /// which the arrival of a message the same action waits for says again
+    /// (see `App::arrived`).
+    pub(super) fn open_at(
+        &mut self,
+        index: usize,
+        switch: RoomSwitch,
+        effects: &mut Vec<Effect>,
+    ) -> bool {
         let room = &self.rooms.rooms()[index];
         let switching = self.open_room.as_ref() != Some(&room.id);
         let note = room
@@ -216,9 +224,18 @@ impl App {
             effects.push(Effect::Matrix(MatrixEffect::SubscribeTimeline(id)));
         }
         self.focus = Focus::Timeline;
+        let said = note.is_some();
         if let Some(note) = note {
             self.set_status(StatusKind::Info, note);
         }
+        said
+    }
+
+    /// The open room's never-joined note, while its summary has an
+    /// `invitee`.
+    pub(super) fn open_room_note(&self) -> Option<String> {
+        let room = self.rooms.get(self.open_room.as_ref()?)?;
+        room.invitee.as_ref().map(never_joined)
     }
 
     /// The room that `room.mark_read`, `room.mute`, `room.unmute`,

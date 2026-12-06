@@ -171,8 +171,9 @@ impl App {
     /// open room (an alias link to it comes back `Already`), the position
     /// where `gx` was pressed. After `Already` the never-joined note that
     /// `open_at` sets stays, since it is not `Joining…`, `Creating a direct
-    /// message…` or `Looking up …`, which are hidden; `Joined` and `Created`
-    /// replace it with their status.
+    /// message…` or `Looking up …`, which are hidden, and it comes back once
+    /// the link's message is placed; `Joined` and `Created` replace it with
+    /// their status.
     pub(super) fn open_joined(&mut self, effects: &mut Vec<Effect>) {
         let Some(JoinWait::Room { room, how, .. }) = &self.join_wait else {
             return;
@@ -189,7 +190,7 @@ impl App {
         let Some(JoinWait::Room { link, .. }) = self.join_wait.take() else {
             return;
         };
-        self.open_at(index, RoomSwitch::Recorded, effects);
+        let note = self.open_at(index, RoomSwitch::Recorded, effects) && status.is_none();
         match status {
             Some(status) => self.set_status(StatusKind::Info, status),
             None => {
@@ -210,7 +211,7 @@ impl App {
         }) = link
         {
             let jump = if switching { None } else { jump };
-            self.go_to_event(event, Sought::Link, jump, effects);
+            self.go_to_event(event, Sought::Link, jump, note, effects);
         }
     }
 

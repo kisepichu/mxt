@@ -700,22 +700,25 @@ impl App {
         };
         let event = reply.event.clone();
         let jump = self.position();
-        self.go_to_event(event, Sought::Reply, jump, effects);
+        self.go_to_event(event, Sought::Reply, jump, false, effects);
     }
 
     /// Goes to `event` of the open room and records `jump`, a position the
     /// caller took before anything moved (`None` when a room switch has
-    /// recorded the jump). The cursor goes onto the message when the shown
-    /// timeline holds it. From a thread, when the main timeline kept aside
-    /// holds it, the thread closes as going to a jump list entry without a
-    /// thread does. Otherwise the adapter is asked where it is, with
-    /// `Loading older messages…` from then on, and the answer goes on (see
-    /// [`App::event_located`]).
+    /// recorded the jump). `note` says that the opening before it said the
+    /// open room's never-joined note, which the message's arrival says
+    /// again (see [`App::arrived`]). The cursor goes onto the message when
+    /// the shown timeline holds it. From a thread, when the main timeline
+    /// kept aside holds it, the thread closes as going to a jump list entry
+    /// without a thread does. Otherwise the adapter is asked where it is,
+    /// with `Loading older messages…` from then on, and the answer goes on
+    /// (see [`App::event_located`]).
     pub(super) fn go_to_event(
         &mut self,
         event: EventId,
         sought: Sought,
         jump: Option<Jump>,
+        note: bool,
         effects: &mut Vec<Effect>,
     ) {
         if let Some(index) = self.timeline.event_position(&event) {
@@ -730,7 +733,7 @@ impl App {
             self.record_position(jump);
             self.leave_thread(effects);
             let target = WaitTarget::Event(event);
-            return self.place_or_wait(target, AfterGone::NotLoaded(sought), effects);
+            return self.place_or_wait(target, AfterGone::NotLoaded(sought), note, effects);
         }
         let Some(room) = self.open_room.clone() else {
             return;
@@ -741,6 +744,7 @@ impl App {
             event: event.clone(),
             sought,
             jump,
+            note,
         });
         effects.push(Effect::Matrix(MatrixEffect::LocateEvent { room, event }));
     }
@@ -779,7 +783,8 @@ impl App {
         };
         self.show_timeline(&timeline, effects);
         let target = WaitTarget::Event(event.clone());
-        self.place_or_wait(target, AfterGone::NotLoaded(lookup.sought), effects);
+        let then = AfterGone::NotLoaded(lookup.sought);
+        self.place_or_wait(target, then, lookup.note, effects);
     }
 
     /// `Msg::LocateFailed`, for the question of [`App::go_to_event`] while

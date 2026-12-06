@@ -149,13 +149,16 @@ impl Confirm {
 /// The question that `gd` or a link to a message asks the adapter (design,
 /// "Going to the replied-to message" and "Links"): where `event` in `room`
 /// is, so that its timeline loads until the message arrives. `sought`
-/// names the message in the status lines, and `jump` is the position its
-/// jump records, taken when the key was pressed.
+/// names the message in the status lines, `jump` is the position its
+/// jump records, taken when the key was pressed, and `note` says that the
+/// opening before it said the open room's never-joined note, for the wait
+/// that follows (see `App::place_or_wait`).
 struct EventLookup {
     room: RoomId,
     event: EventId,
     sought: Sought,
     jump: Option<Jump>,
+    note: bool,
 }
 
 /// The UI state (design, "Domain model"), changed only by [`App::update`].
