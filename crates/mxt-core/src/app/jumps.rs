@@ -2,6 +2,7 @@
 //! `jump.back` and `jump.forward`, which go back to them as nvim's `<C-o>`
 //! and `<C-i>` do.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use super::rooms::RoomSwitch;
@@ -108,8 +109,9 @@ pub(super) enum JumpDirection {
 
 /// A target that is not loaded: older messages load until it is, until it
 /// is absent, or until the shown timeline's start is loaded without it and
-/// a grace period passes. The next key or paste, a failed load and opening
-/// another room end the wait, and its grace period with it.
+/// a grace period passes. The next key or paste, a failed load, opening
+/// another room and losing the open room end the wait, and its grace period
+/// with it.
 pub(super) struct JumpWait {
     target: WaitTarget,
     then: AfterGone,
@@ -187,6 +189,15 @@ impl AfterGone {
         match self {
             AfterGone::Next { skipped, .. } => skipped.text(),
             AfterGone::Follow | AfterGone::NotLoaded(_) => None,
+        }
+    }
+
+    /// The status while the wait goes on: [`LOADING`], after what the jump
+    /// list skipped on the way.
+    fn loading(self) -> Cow<'static, str> {
+        match self.skipped() {
+            Some(skipped) => Cow::Owned(format!("{skipped}; loading older messages…")),
+            None => Cow::Borrowed(LOADING),
         }
     }
 }
@@ -375,10 +386,7 @@ impl App {
             Found::Absent => return self.gone(then, effects),
             Found::NotYet => {}
         }
-        let text = match then.skipped() {
-            Some(skipped) => format!("{skipped}; loading older messages…"),
-            None => LOADING.to_owned(),
-        };
+        let text = then.loading();
         // `gd` shows it from its question on; once is enough for
         // `:messages`.
         if self.status().is_none_or(|status| status.text != text) {
@@ -399,14 +407,24 @@ impl App {
     fn arrived(&mut self, then: AfterGone) {
         match then.skipped() {
             Some(text) => self.set_status(StatusKind::Info, text),
-            None => self.clear_loading(),
+            None => self.clear_loading(LOADING),
         }
     }
 
-    /// Takes [`LOADING`] off the status line when it shows it.
-    pub(super) fn clear_loading(&mut self) {
-        if self.status().is_some_and(|status| status.text == LOADING) {
+    /// Takes `text`, a loading status, off the status line when it shows
+    /// it.
+    pub(super) fn clear_loading(&mut self, text: &str) {
+        if self.status().is_some_and(|status| status.text == text) {
             self.status_shown = false;
+        }
+    }
+
+    /// Ends the wait, and takes the loading status it shows (see
+    /// [`AfterGone::loading`]) off the status line: for opening another
+    /// room and losing the open one.
+    pub(super) fn end_jump_wait(&mut self) {
+        if let Some(wait) = self.jump_wait.take() {
+            self.clear_loading(&wait.then.loading());
         }
     }
 

@@ -177,15 +177,12 @@ impl Timeline {
     pub(super) fn find(&self, target: &WaitTarget) -> Found {
         match target {
             WaitTarget::Event(event) => self.event_position(event).map_or(Found::NotYet, Found::At),
-            WaitTarget::Time(time) => {
-                let mut remote = self.remote_items();
-                match remote.next() {
-                    Some((_, oldest)) if oldest.timestamp < *time => remote
-                        .find(|(_, item)| item.timestamp == *time)
-                        .map_or(Found::Absent, |(index, _)| Found::At(index)),
-                    _ => Found::NotYet,
+            WaitTarget::Time(time) => match self.remote_items().next() {
+                Some((_, oldest)) if oldest.timestamp < *time => {
+                    self.first_remote_at(*time).map_or(Found::Absent, Found::At)
                 }
-            }
+                _ => Found::NotYet,
+            },
         }
     }
 
@@ -658,8 +655,8 @@ impl App {
     /// what belongs to the previous one: its open thread, which it
     /// unsubscribes, its viewport, which must not count for the new room's
     /// entries before the new room is drawn, the wait for a jump's message
-    /// and `gd`'s question, with `Loading older messages…`, the previews it
-    /// wants (those in flight keep their slots until answered), a message
+    /// and `gd`'s question, with the loading status they show, the previews
+    /// it wants (those in flight keep their slots until answered), a message
     /// view (a help view stays), the picker, a confirmation, the focus and
     /// mention menu of its composer, and the search highlight, which the
     /// next search shows again. Runs while the previous room is still the
@@ -673,10 +670,9 @@ impl App {
         }
         self.timeline = Timeline::default();
         self.timeline_viewport = None;
-        let waited = self.jump_wait.take().is_some();
-        let asked = self.event_lookup.take().is_some();
-        if waited || asked {
-            self.clear_loading();
+        self.end_jump_wait();
+        if self.event_lookup.take().is_some() {
+            self.clear_loading(LOADING);
         }
         self.drop_wanted_previews();
         self.highlight = None;

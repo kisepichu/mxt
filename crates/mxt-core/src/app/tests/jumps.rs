@@ -412,6 +412,22 @@ fn a_paste_or_losing_the_room_ends_the_wait_and_its_grace_period() {
     assert_eq!(open_room(&app), "");
 }
 
+#[test]
+fn losing_the_room_during_a_skipped_jumps_wait_takes_its_status_off() {
+    let mut app = opened_with(5);
+    keys(&mut app, "k:open a:ex<CR>:open b:ex<CR>");
+    app.update(Msg::RoomRemoved(id(A)));
+    keys(&mut app, "<C-o>");
+    assert_eq!(open_room(&app), C);
+    assert_eq!(
+        status(&app),
+        Some("Skipped a jump to a room you left; loading older messages…")
+    );
+    app.update(Msg::RoomRemoved(id(C)));
+    assert_eq!(open_room(&app), "");
+    assert_eq!(status(&app), None);
+}
+
 /// The time the waits below look for.
 const T: u64 = 1_000_000;
 
@@ -483,6 +499,36 @@ fn a_time_wait_without_a_message_at_its_time_ends_at_once() {
     let echo = at(T - 5, item(local("t1"), "mine"));
     let (app, _) = wait_for_time(vec![echo, sent(1, T), sent(2, T + 5)]);
     assert_eq!(status(&app), Some("Loading older messages…"));
+}
+
+#[test]
+fn a_time_wait_ends_when_a_page_brings_an_older_message_and_none_at_its_time() {
+    // Newer messages only, enough that none loads for the cursor: a page
+    // loads for the wait.
+    let entries = (3..=14).map(|n| sent(n, T + 5)).collect();
+    let (mut app, effects) = wait_for_time(entries);
+    assert_eq!(effects, vec![paginate(C)]);
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    app.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![
+            TimelineDiff::PushFront(sent(2, T + 1)),
+            TimelineDiff::PushFront(sent(1, T - 5)),
+        ],
+    });
+    assert!(says_not_loaded(&app));
+    assert_eq!(cursor_body(&app), body(14));
+    // The wait is over: the page's end loads no other, nor says it again.
+    let done = app.update(Msg::PaginationDone {
+        timeline: main_of(C),
+        reached_start: false,
+    });
+    assert_eq!(done, vec![]);
+    let said = app
+        .status_history
+        .iter()
+        .filter(|message| message.text == "The replied-to message is not loaded");
+    assert_eq!(said.count(), 1);
 }
 
 #[test]

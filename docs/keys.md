@@ -441,8 +441,9 @@ In a thread:
   sent into a thread as a reply to the thread's previous message.
 - `r` replies within the thread to the message under the cursor.
 - `:upload` sends the file into the thread.
-- `gd` goes to the replied-to message in the thread, or in the timeline,
-  which closes the thread, loading it when it is not loaded.
+- `gd` goes to the replied-to message in the thread, in the timeline,
+  which closes the thread, or in another thread, which opens in its place,
+  loading older messages when the message is not loaded.
 - `q` or `<Esc>` (`thread.close`) shows the timeline again with the cursor
   on the root. When the timeline no longer holds the root, older messages
   load until it does; the status line says `Loading older messages…`, and

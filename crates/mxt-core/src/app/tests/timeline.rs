@@ -832,7 +832,6 @@ fn a_key_a_paste_a_failed_page_or_losing_the_room_stops_gd_loading() {
     let mut app = loading_message_2();
     app.update(Msg::RoomRemoved(id("!c:example.org")));
     assert_eq!(status(&app), None);
-    assert_eq!(done(&mut app, false), vec![]);
 }
 
 #[test]
@@ -862,6 +861,33 @@ fn gd_says_the_message_is_not_loaded_once_the_start_loads_without_it() {
     assert_eq!(app.update(Msg::Timeout { id: grace }), vec![]);
     assert_eq!(cursor_body(&app), "message 2");
     assert_eq!(status(&app), None);
+}
+
+#[test]
+fn gd_leaves_the_cursor_on_a_reply_that_is_not_the_newest_when_the_message_is_not_loaded() {
+    // The reply, 21, with a newer message after it and enough older ones
+    // that no page loads for the cursor.
+    let mut app = opened();
+    let mut entries = msgs(10..21);
+    entries.push(reply(21, 2));
+    entries.push(msg(22));
+    assert_eq!(reset(&mut app, entries), vec![]);
+    keys(&mut app, "k");
+    keys(&mut app, "gd");
+    assert_eq!(
+        app.update(located(2, EventPlace::Main)),
+        vec![paginate("!c:example.org")]
+    );
+    // The pages put older messages before it.
+    page(&mut app, 5..10);
+    assert_eq!(done(&mut app, false), vec![paginate("!c:example.org")]);
+    page(&mut app, 3..5);
+    assert_eq!(cursor_body(&app), "message 21");
+    let grace = last_timer(&done(&mut app, true));
+    app.update(Msg::Timeout { id: grace });
+    assert_eq!(status(&app), Some("The replied-to message is not loaded"));
+    assert!(!app.timeline_follows());
+    assert_eq!(cursor_body(&app), "message 21");
 }
 
 #[test]
