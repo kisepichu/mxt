@@ -826,7 +826,7 @@ fn gd_to_a_message_in_a_thread_opens_that_thread() {
         vec![msg(1), with_replies(1, msg(2)), reply(3, 20)],
     );
     assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(20)]);
-    assert_eq!(status(&app), None);
+    assert_eq!(status(&app), Some("Loading older messages…"));
     let found = app.update(located(C, 20, EventPlace::Thread(event(2))));
     assert_eq!(found, vec![subscribe(2), paginate_thread(2)]);
     assert_eq!(status(&app), Some("Loading older messages…"));
@@ -876,6 +876,101 @@ fn gd_in_a_thread_to_a_message_in_another_thread_opens_that_thread() {
 }
 
 #[test]
+fn gd_in_a_thread_loads_the_timeline_for_a_message_in_no_thread() {
+    let mut app = on_the_root();
+    keys(&mut app, "t");
+    // The timeline's page, answered aside: it loads again once shown.
+    assert_eq!(done(&mut app, false), vec![]);
+    thread_reset(&mut app, 2, vec![msg(2), reply(10, 0)]);
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(0)]);
+    assert_eq!(
+        app.update(located(C, 0, EventPlace::Main)),
+        vec![unsubscribe(2), paginate(C)]
+    );
+    assert_eq!(app.shown_timeline(), Some(main_of(C)));
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    app.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![TimelineDiff::PushFront(msg(0))],
+    });
+    assert_eq!(cursor_event(&app), on(0));
+    assert_eq!(status(&app), None);
+    // One jump: back into the thread, to the reply.
+    assert_eq!(
+        no_timers(keys(&mut app, "<C-o>")),
+        vec![subscribe(2), paginate_thread(2)]
+    );
+    thread_reset(&mut app, 2, vec![msg(2), reply(10, 0)]);
+    assert_eq!(
+        (app.shown_timeline(), cursor_event(&app)),
+        (Some(thread_of(C, 2)), on(10))
+    );
+}
+
+#[test]
+fn gd_in_a_thread_loads_its_older_replies_for_a_message_in_it() {
+    let mut app = on_the_root();
+    keys(&mut app, "t");
+    // Replies 10 to 21 and the newest, 22, a reply to reply 9, which is not
+    // loaded: no page loads for the cursor.
+    let mut replies: Vec<_> = (10..22).map(msg).collect();
+    replies.push(reply(22, 9));
+    assert_eq!(thread_reset(&mut app, 2, replies), vec![]);
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(9)]);
+    assert_eq!(
+        app.update(located(C, 9, EventPlace::Thread(event(2)))),
+        vec![paginate_thread(2)]
+    );
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    app.update(Msg::Timeline {
+        timeline: thread_of(C, 2),
+        diffs: vec![TimelineDiff::PushFront(msg(9))],
+    });
+    assert_eq!(
+        (app.shown_timeline(), cursor_event(&app)),
+        (Some(thread_of(C, 2)), on(9))
+    );
+    assert_eq!(status(&app), None);
+    // One jump, back to the reply.
+    keys(&mut app, "<C-o>");
+    assert_eq!(cursor_event(&app), on(22));
+    keys(&mut app, "<C-o>");
+    assert_eq!(app.shown_timeline(), Some(main_of(C)));
+}
+
+#[test]
+fn gd_to_a_message_another_thread_does_not_hold_says_it_is_not_loaded() {
+    let mut app = opened();
+    reset(
+        &mut app,
+        vec![msg(1), with_replies(1, msg(2)), with_replies(1, msg(3))],
+    );
+    keys(&mut app, "kt");
+    thread_reset(&mut app, 2, vec![msg(2), reply(10, 30)]);
+    keys(&mut app, "gd");
+    app.update(located(C, 30, EventPlace::Thread(event(3))));
+    // The thread's start loads without the message.
+    thread_reset(&mut app, 3, vec![msg(3), msg(31)]);
+    let grace = last_timer(&app.update(Msg::PaginationDone {
+        timeline: thread_of(C, 3),
+        reached_start: true,
+    }));
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    app.update(Msg::Timeout { id: grace });
+    assert_eq!(
+        app.status(),
+        Some(&StatusMessage {
+            kind: StatusKind::Error,
+            text: "The replied-to message is not loaded".into(),
+        })
+    );
+    assert_eq!(
+        (app.shown_timeline(), cursor_event(&app)),
+        (Some(thread_of(C, 3)), on(31))
+    );
+}
+
+#[test]
 fn gd_ignores_answers_to_other_or_dropped_questions() {
     let mut app = opened();
     reset(
@@ -892,13 +987,23 @@ fn gd_ignores_answers_to_other_or_dropped_questions() {
     assert_eq!(app.shown_timeline(), Some(main_of(C)));
     assert_eq!(status(&app), None);
 
-    // In the shown thread, the message is not loaded.
-    keys(&mut app, "t");
-    thread_reset(&mut app, 2, vec![msg(2), reply(10, 30)]);
+    // So does a paste.
+    keys(&mut app, "jgd");
+    app.update(Msg::Paste {
+        text: "x".into(),
+        editor: None,
+    });
+    assert_eq!(app.update(located(C, 20, in_thread())), vec![]);
+    assert_eq!(app.shown_timeline(), Some(main_of(C)));
+    assert_eq!(cursor_event(&app), on(3));
+    // And losing the open room, which takes `Loading older messages…` off
+    // the status line.
     keys(&mut app, "gd");
-    assert_eq!(app.update(located(C, 30, in_thread())), vec![]);
-    assert_eq!(status(&app), Some("The replied-to message is not loaded"));
-    assert_eq!(app.shown_timeline(), Some(thread_of(C, 2)));
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    app.update(Msg::RoomRemoved(id(C)));
+    assert_eq!(status(&app), None);
+    assert_eq!(app.update(located(C, 20, in_thread())), vec![]);
+    assert_eq!(app.shown_timeline(), None);
 }
 
 #[test]
@@ -912,7 +1017,13 @@ fn gd_says_when_the_lookup_fails_and_records_no_jump() {
     };
     assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(20)]);
     assert_eq!(app.update(failed(21)), vec![]);
-    assert_eq!(status(&app), None);
+    let other_room = Msg::LocateFailed {
+        room: id(A),
+        event: event(20),
+        error: "the request failed".into(),
+    };
+    assert_eq!(app.update(other_room), vec![]);
+    assert_eq!(status(&app), Some("Loading older messages…"));
     assert_eq!(app.update(failed(20)), vec![]);
     assert_eq!(
         app.status(),

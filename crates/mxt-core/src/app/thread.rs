@@ -2,7 +2,7 @@
 //! main timeline, which is kept aside meanwhile, `thread.open`,
 //! `thread.close` and `message.enter`.
 
-use super::jumps::AfterGone;
+use super::jumps::{AfterGone, WaitTarget};
 use super::timeline::{NOT_SENT, Timeline};
 use super::{App, Focus, StatusKind, View};
 use crate::effect::{Effect, MatrixEffect};
@@ -104,14 +104,14 @@ impl App {
         }
         self.record_jump();
         if let Some(root) = self.leave_thread(effects) {
-            self.place_or_wait(root, AfterGone::Follow, effects);
+            self.place_or_wait(WaitTarget::Event(root), AfterGone::Follow, effects);
         }
     }
 
     /// Shows `timeline` of the open room without recording a jump, as going
-    /// to a jump list entry does: opens its thread in place of the main
-    /// timeline or of another thread, keeps it when it is the one shown, or
-    /// closes an open thread for the main timeline.
+    /// to a jump list entry and `gd`'s answer do: opens its thread in place
+    /// of the main timeline or of another thread, keeps it when it is the
+    /// one shown, or closes an open thread for the main timeline.
     pub(super) fn show_timeline(&mut self, timeline: &TimelineId, effects: &mut Vec<Effect>) {
         let shown = self.thread.as_ref().map(|open| &open.root);
         if timeline.thread.as_ref() == shown {
@@ -157,9 +157,9 @@ impl App {
     /// Closes what belongs to the pane when it shows another timeline of
     /// the room, as opening another room does: its viewport, which must not
     /// count for the other timeline's entries before that is drawn, the
-    /// wait for a jump's message, the previews it wants (those in flight are
-    /// still answered), a message view (a help view stays), the mention
-    /// menu and the composer's focus; the timeline gets the focus.
+    /// wait for a message, the previews it wants (those in flight are still
+    /// answered), a message view (a help view stays), the mention menu and
+    /// the composer's focus; the timeline gets the focus.
     fn replace_pane(&mut self, effects: &mut Vec<Effect>) {
         self.timeline_viewport = None;
         self.jump_wait = None;

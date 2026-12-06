@@ -42,7 +42,7 @@ pub use thread::ThreadView;
 use command_line::OpenLine;
 use composer::{Composer, MentionMenu, PendingSend};
 use join::JoinWait;
-use jumps::{Jump, JumpDirection, JumpList, JumpWait};
+use jumps::{Jump, JumpDirection, JumpList, JumpWait, Sought};
 use picker::OpenPicker;
 use previews::PreviewQueue;
 use search::Direction;
@@ -129,12 +129,15 @@ impl Confirm {
     }
 }
 
-/// `gd`'s question to the adapter (design, "Going to the replied-to
-/// message"): where `event` in `room` is, and the position its jump
-/// records, taken when `gd` was pressed.
+/// The question that `gd` asks the adapter (design, "Going to the
+/// replied-to message"): where `event` in `room` is, so that its timeline
+/// loads until the message arrives. `sought` names the message in the
+/// status lines, and `jump` is the position its jump records, taken when
+/// the key was pressed.
 struct EventLookup {
     room: RoomId,
     event: EventId,
+    sought: Sought,
     jump: Option<Jump>,
 }
 
@@ -229,7 +232,8 @@ pub struct App {
     join_wait: Option<JoinWait>,
     /// The positions before jumps, for `jump.back` and `jump.forward`.
     jumps: JumpList,
-    /// The entry whose event loads, until the next key or paste.
+    /// The wait for a message that loads, until the next key or paste: a
+    /// jump list entry's, `thread.close`'s root, `gd`'s message.
     jump_wait: Option<JumpWait>,
     /// `gd`'s `LocateEvent`, until the next key or paste, another room or
     /// the room's removal; an answer for another room or event is ignored.

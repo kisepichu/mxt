@@ -14,12 +14,19 @@ marked **Breaking:**.
   `matrix:roomid/…`, `matrix:u/alice:example.org`), with their `via`
   servers, as it takes matrix.to links.
 
+## [0.1.7] - 2026-12-06
+
 ### Changed
 
-- `gd` on a reply to a message in a thread finds that thread even when mxt
-  has not loaded the message, by asking your homeserver for the message
-  once; it said that the message was not loaded. When asking fails, the
-  status line says `Could not look up the replied-to message: …`.
+- `gd` loads older messages until the replied-to message arrives, in the
+  timeline or the thread that holds it, instead of saying that it is not
+  loaded: the status line says `Loading older messages…` meanwhile, any
+  key stops it, and `The replied-to message is not loaded` comes only
+  when the timeline's (or thread's) oldest message loads without it, or
+  when your homeserver does not give it. When mxt does not have the
+  message, it asks your homeserver for it once to tell where it is, so a
+  reply to a message in a thread finds that thread; when asking fails,
+  the status line says `Could not look up the replied-to message: …`.
 
 ### Fixed
 
@@ -444,7 +451,8 @@ The first release.
   prebuilt binaries for x86_64 Linux and Apple Silicon macOS on GitHub
   Releases, which `mise use -g github:kisepichu/mxt` installs.
 
-[Unreleased]: https://github.com/kisepichu/mxt/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/kisepichu/mxt/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/kisepichu/mxt/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/kisepichu/mxt/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/kisepichu/mxt/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/kisepichu/mxt/compare/v0.1.3...v0.1.4
