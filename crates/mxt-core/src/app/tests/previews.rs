@@ -1,11 +1,15 @@
 //! The timeline previews' queue (design, "Images in the timeline"): the
-//! wanted items fetched at most four at a time across rooms, the answers
-//! passed to the tui adapter, and stickers in the message view.
+//! wanted previews fetched at most four at a time across rooms, the answers
+//! passed to the tui adapter, link previews' images passed on only while
+//! their items have them, and stickers in the message view.
 
 use super::timeline::{event, local, msg, opened, remote, reset, status};
 use super::*;
 use crate::effect::ViewContent;
-use crate::timeline::{ItemRef, MediaBytes, MessageContent, TimelineDiff, TimelineEntry};
+use crate::timeline::{
+    ItemRef, LinkImage, LinkPreview, MediaBytes, MessageContent, PreviewPart, PreviewRef,
+    TimelineDiff, TimelineEntry,
+};
 
 const C: &str = "!c:example.org";
 const B: &str = "!b:example.org";
@@ -43,8 +47,18 @@ fn images(count: u32) -> App {
     reset(&mut app, (1..=count).map(image).collect());
     app
 }
-fn items(numbers: &[u32]) -> Vec<ItemRef> {
-    numbers.iter().copied().map(remote).collect()
+/// The own image of the item `$<n>`.
+fn media(n: u32) -> PreviewRef {
+    media_of(remote(n))
+}
+fn media_of(item: ItemRef) -> PreviewRef {
+    PreviewRef {
+        item,
+        part: PreviewPart::Media,
+    }
+}
+fn previews(numbers: &[u32]) -> Vec<PreviewRef> {
+    numbers.iter().copied().map(media).collect()
 }
 fn wanted(app: &mut App, numbers: &[u32]) -> Vec<Effect> {
     wanted_in(app, C, numbers)
@@ -52,16 +66,19 @@ fn wanted(app: &mut App, numbers: &[u32]) -> Vec<Effect> {
 fn wanted_in(app: &mut App, room: &str, numbers: &[u32]) -> Vec<Effect> {
     app.update(Msg::PreviewsWanted {
         timeline: main_of(room),
-        items: items(numbers),
+        previews: previews(numbers),
     })
 }
 fn fetch(n: u32) -> Effect {
     fetch_in(C, n)
 }
 fn fetch_in(room: &str, n: u32) -> Effect {
+    fetch_of(room, media(n))
+}
+fn fetch_of(room: &str, preview: PreviewRef) -> Effect {
     Effect::Matrix(MatrixEffect::FetchPreview {
         room: id(room),
-        item: remote(n),
+        preview,
     })
 }
 fn fetches(numbers: &[u32]) -> Vec<Effect> {
@@ -73,7 +90,7 @@ fn png() -> MediaBytes {
 fn fetched_in(app: &mut App, room: &str, n: u32) -> Vec<Effect> {
     app.update(Msg::PreviewFetched {
         room: id(room),
-        item: remote(n),
+        preview: media(n),
         bytes: png(),
     })
 }
@@ -83,12 +100,12 @@ fn fetched(app: &mut App, n: u32) -> Vec<Effect> {
 fn failed(app: &mut App, n: u32) -> Vec<Effect> {
     app.update(Msg::PreviewFailed {
         room: id(C),
-        item: remote(n),
+        preview: media(n),
     })
 }
 fn shown(n: u32) -> Effect {
     Effect::Ui(UiEffect::ShowPreview {
-        item: remote(n),
+        preview: media(n),
         bytes: png(),
     })
 }
@@ -107,7 +124,7 @@ fn four_wanted_previews_are_fetched_at_a_time_and_each_answer_starts_the_next() 
     assert_eq!(fetched(&mut app, 2), vec![shown(2)]);
     assert_eq!(
         failed(&mut app, 3),
-        vec![Effect::Ui(UiEffect::PreviewFailed(remote(3)))]
+        vec![Effect::Ui(UiEffect::PreviewFailed(media(3)))]
     );
     // An answer that is not in flight, given twice or never asked for.
     assert_eq!(fetched(&mut app, 3), vec![]);
@@ -165,12 +182,12 @@ fn a_list_for_a_timeline_that_is_not_shown_is_dropped() {
     };
     let fx = app.update(Msg::PreviewsWanted {
         timeline: thread,
-        items: items(&[1]),
+        previews: previews(&[1]),
     });
     assert_eq!(fx, vec![]);
     let fx = app.update(Msg::PreviewsWanted {
         timeline: main_of("!a:example.org"),
-        items: items(&[1]),
+        previews: previews(&[1]),
     });
     assert_eq!(fx, vec![]);
 }
@@ -198,9 +215,104 @@ fn only_remote_images_and_stickers_of_the_shown_timeline_are_fetched() {
     reset(&mut app, vec![image(1), echo, msg(3), sticker(4)]);
     let fx = app.update(Msg::PreviewsWanted {
         timeline: main_of(C),
-        items: vec![remote(1), local("t2"), remote(3), remote(4), remote(9)],
+        previews: vec![
+            media(1),
+            media_of(local("t2")),
+            media(3),
+            media(4),
+            media(9),
+        ],
     });
     assert_eq!(fx, fetches(&[1, 4]));
+}
+
+const IMAGE: &str = "mxc://example.org/image";
+const OTHER: &str = "mxc://example.org/other";
+
+/// The text message `$<n>` with two link previews, the first with the
+/// image `image`, the second without one.
+fn with_link_previews(n: u32, image: &str) -> TimelineEntry {
+    let mut entry = msg(n);
+    if let TimelineEntry::Item(item) = &mut entry {
+        let preview = |url: &str, image| LinkPreview {
+            url: url.into(),
+            title: Some("A title".into()),
+            description: None,
+            image,
+        };
+        let image = LinkImage {
+            url: image.into(),
+            dimensions: Some((640, 480)),
+        };
+        item.link_previews = vec![
+            preview("https://www.example.org/a", Some(image)),
+            preview("https://www.example.org/b", None),
+        ];
+    }
+    entry
+}
+/// The image `image` of the link preview at `index` of `$<n>`.
+fn link(n: u32, index: usize, image: &str) -> PreviewRef {
+    PreviewRef {
+        item: remote(n),
+        part: PreviewPart::Link {
+            index,
+            image: image.into(),
+        },
+    }
+}
+
+#[test]
+fn a_link_preview_s_image_is_fetched_only_while_its_item_has_that_image_at_that_index() {
+    let mut app = opened();
+    reset(&mut app, vec![with_link_previews(1, IMAGE)]);
+    // The second preview has no image, the first another, and the text
+    // message no image of its own.
+    let fx = app.update(Msg::PreviewsWanted {
+        timeline: main_of(C),
+        previews: vec![
+            link(1, 1, IMAGE),
+            link(1, 0, OTHER),
+            media(1),
+            link(1, 0, IMAGE),
+        ],
+    });
+    assert_eq!(fx, vec![fetch_of(C, link(1, 0, IMAGE))]);
+    let fx = app.update(Msg::PreviewFetched {
+        room: id(C),
+        preview: link(1, 0, IMAGE),
+        bytes: png(),
+    });
+    assert_eq!(
+        fx,
+        vec![Effect::Ui(UiEffect::ShowPreview {
+            preview: link(1, 0, IMAGE),
+            bytes: png(),
+        })]
+    );
+}
+
+#[test]
+fn an_edit_that_changes_a_link_preview_s_image_leaves_the_old_image_out() {
+    let mut app = opened();
+    reset(&mut app, vec![with_link_previews(1, IMAGE)]);
+    app.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![TimelineDiff::Set(0, with_link_previews(1, OTHER))],
+    });
+    let fx = app.update(Msg::PreviewsWanted {
+        timeline: main_of(C),
+        previews: vec![link(1, 0, IMAGE), link(1, 0, OTHER)],
+    });
+    assert_eq!(fx, vec![fetch_of(C, link(1, 0, OTHER))]);
+    let fx = app.update(Msg::PreviewFailed {
+        room: id(C),
+        preview: link(1, 0, OTHER),
+    });
+    assert_eq!(
+        fx,
+        vec![Effect::Ui(UiEffect::PreviewFailed(link(1, 0, OTHER)))]
+    );
 }
 
 #[test]

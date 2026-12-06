@@ -31,7 +31,7 @@ use matrix_sdk_ui::Timeline;
 use mime_guess::{Mime, mime};
 use mxt_core::{
     msg::Msg,
-    timeline::{ItemRef, MediaBytes},
+    timeline::{ItemRef, MediaBytes, PreviewPart, PreviewRef},
 };
 use tracing::debug;
 
@@ -120,7 +120,13 @@ pub(crate) async fn fetch_image(
         item,
         reason: reason.to_owned(),
     };
-    let Some((info, source)) = preview_media(timeline, &item).await? else {
+    let media = PreviewRef {
+        item,
+        part: PreviewPart::Media,
+    };
+    let found = preview_media(timeline, &media).await?;
+    let item = media.item;
+    let Some((info, source)) = found else {
         return Ok(unavailable(item, "the message is not an image"));
     };
     let Some(source) = preview_source(info.as_ref(), source) else {
@@ -138,7 +144,9 @@ pub(crate) async fn fetch_image(
 }
 
 /// `MatrixEffect::FetchPreview` (design, "Images in the timeline"): the
-/// image of an image message or a sticker, trying in order:
+/// image of an image message or a sticker, or of one of an item's link
+/// previews, whose info has no thumbnail (see `preview_media`), trying in
+/// order:
 ///
 /// - the event's thumbnail, plain or encrypted, unless its info says it is
 ///   above `PREVIEW_LIMIT`; a failure ends there;
@@ -154,9 +162,11 @@ pub(crate) async fn fetch_image(
 pub(crate) async fn fetch_preview(
     client: &Client,
     timeline: &Timeline,
-    item: &ItemRef,
+    preview: &PreviewRef,
 ) -> Result<MediaBytes, Error> {
-    let (info, source) = preview_media(timeline, item).await?.ok_or(Error::NoImage)?;
+    let (info, source) = preview_media(timeline, preview)
+        .await?
+        .ok_or(Error::NoImage)?;
     let info = info.as_ref();
     let fits = |size: Option<UInt>| size.is_none_or(|size| fits_preview(size.into()));
     let thumbnail = info

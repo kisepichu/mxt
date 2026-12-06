@@ -31,6 +31,7 @@ pub(super) fn item(id: ItemRef, body: &str) -> TimelineEntry {
         edited: false,
         send_state: None,
         thread_summary: None,
+        link_previews: Vec::new(),
     })
 }
 /// A remote message with the body `message <n>`.

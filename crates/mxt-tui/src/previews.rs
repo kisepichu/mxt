@@ -3,7 +3,9 @@
 //! that decodes, scales and encodes the fetched images, a bounded cache,
 //! drawing with ratatui-image's `SlicedImage` (tmux's sixel drawn only
 //! whole, and only on a screen that holds no image it has moved or left),
-//! and the list of previews to fetch.
+//! and the list of previews to fetch. Each preview is a [`PreviewRef`]: an
+//! image's or a sticker's own image, or a link preview's (design, "Several
+//! previews per item").
 
 use std::cmp::Reverse;
 use std::collections::{HashSet, VecDeque};
@@ -19,7 +21,7 @@ use image::{DynamicImage, ImageError, RgbaImage, imageops};
 use mxt_core::app::App;
 use mxt_core::ids::TimelineId;
 use mxt_core::msg::Msg;
-use mxt_core::timeline::{ItemRef, MediaBytes};
+use mxt_core::timeline::{ItemRef, MediaBytes, PreviewPart, PreviewRef};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Rect, Size};
 use ratatui::widgets::Widget as _;
@@ -95,24 +97,83 @@ pub(crate) struct Target {
     pub(crate) scale: bool,
 }
 
+/// A preview's key as the timeline's layout borrows it from its entry,
+/// which holds no [`PreviewRef`]: the item, and which of its images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewKey<'a> {
+    pub(crate) item: &'a ItemRef,
+    part: PartKey<'a>,
+}
+
+/// [`PreviewPart`], borrowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PartKey<'a> {
+    Media,
+    Link { index: usize, image: &'a str },
+}
+
+impl<'a> PreviewKey<'a> {
+    /// The key of an image's or a sticker's own image.
+    pub(crate) fn media(item: &'a ItemRef) -> PreviewKey<'a> {
+        PreviewKey {
+            item,
+            part: PartKey::Media,
+        }
+    }
+
+    fn of(preview: &'a PreviewRef) -> PreviewKey<'a> {
+        let part = match &preview.part {
+            PreviewPart::Media => PartKey::Media,
+            PreviewPart::Link { index, image } => PartKey::Link {
+                index: *index,
+                image,
+            },
+        };
+        PreviewKey {
+            item: &preview.item,
+            part,
+        }
+    }
+
+    /// Whether it is the key of `preview`.
+    fn is(self, preview: &PreviewRef) -> bool {
+        PreviewKey::of(preview) == self
+    }
+
+    /// The key as the cache, the jobs and the reports keep it.
+    fn owned(self) -> PreviewRef {
+        let part = match self.part {
+            PartKey::Media => PreviewPart::Media,
+            PartKey::Link { index, image } => PreviewPart::Link {
+                index,
+                image: image.to_owned(),
+            },
+        };
+        PreviewRef {
+            item: self.item.clone(),
+            part,
+        }
+    }
+}
+
 /// The rows previews take, for laying out the timeline's entries.
 #[derive(Clone, Copy)]
 pub(crate) struct PreviewLayout<'p> {
     rows: ImageRows,
     cell: FontSize,
-    failed: &'p HashSet<ItemRef>,
+    failed: &'p HashSet<PreviewRef>,
 }
 
 impl PreviewLayout<'_> {
-    /// The target of the preview of `item`, an image of `dimensions` under
-    /// a line `width` columns wide; `None` once its preview failed.
+    /// The target of `preview`, an image of `dimensions` under a line
+    /// `width` columns wide; `None` once it failed.
     pub(crate) fn target(
         &self,
-        item: &ItemRef,
+        preview: PreviewKey<'_>,
         dimensions: Option<(u32, u32)>,
         width: u16,
     ) -> Option<Target> {
-        if self.failed.contains(item) {
+        if self.failed.iter().any(|failed| preview.is(failed)) {
             return None;
         }
         let dimensions = dimensions.filter(|&(width, height)| width > 0 && height > 0);
@@ -125,16 +186,16 @@ impl PreviewLayout<'_> {
 
 /// Where the timeline places a preview this frame.
 pub(crate) struct Placed<'a> {
-    pub(crate) item: &'a ItemRef,
+    pub(crate) preview: PreviewKey<'a>,
     /// The pane row of the preview's first row, negative above the pane.
     pub(crate) top: isize,
     pub(crate) target: Target,
 }
 
-/// A tmux sixel preview on the screen: the item and its area.
+/// A tmux sixel preview on the screen: the preview and its area.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Placement {
-    item: ItemRef,
+    preview: PreviewRef,
     area: Rect,
 }
 
@@ -146,24 +207,24 @@ pub(crate) struct Previews {
     jobs: Sender<(Job, Arc<PreviewEncoder>)>,
     done: Receiver<Done>,
     /// The previews kept, the least recently drawn or finished first.
-    kept: Vec<(ItemRef, Preview)>,
+    kept: Vec<(PreviewRef, Preview)>,
     /// The jobs waiting for the worker, oldest first. They wait here, each
-    /// with its fetched file or scaled image, so that those whose item is
-    /// no target any more are dropped before they are decoded (see
+    /// with its fetched file or scaled image, so that those whose preview
+    /// is no target any more are dropped before they are decoded (see
     /// [`Previews::set_targets`]); the worker gets one job at a time.
     pending: VecDeque<Job>,
-    /// The item whose job is with the worker.
-    working: Option<ItemRef>,
-    /// The items whose preview could not be fetched, decoded or encoded,
-    /// until the shown timeline changes.
-    failed: HashSet<ItemRef>,
+    /// The preview whose job is with the worker.
+    working: Option<PreviewRef>,
+    /// The previews that could not be fetched, decoded or encoded, until
+    /// the shown timeline changes.
+    failed: HashSet<PreviewRef>,
     /// The timeline the last frame showed (see [`Previews::begin_frame`]).
     shown: Option<TimelineId>,
     /// The targets of the last frame that laid them out, in order (see
     /// [`Previews::choose_targets`]).
-    targets: Vec<(ItemRef, Target)>,
+    targets: Vec<(PreviewRef, Target)>,
     /// The last wanted list reported.
-    reported: Option<(TimelineId, Vec<ItemRef>)>,
+    reported: Option<(TimelineId, Vec<PreviewRef>)>,
     /// The wanted list to report after this frame.
     report: Option<Msg>,
     /// The tmux sixel previews on the screen.
@@ -230,20 +291,20 @@ impl Previews {
     }
 
     /// `UiEffect::ShowPreview`: the bytes wait for the worker for a target
-    /// of the last frame; those of another item are dropped.
-    pub(crate) fn show(&mut self, item: ItemRef, bytes: MediaBytes) {
-        let Some(&(_, target)) = self.targets.iter().find(|(target, _)| *target == item) else {
+    /// of the last frame; those of another preview are dropped.
+    pub(crate) fn show(&mut self, preview: PreviewRef, bytes: MediaBytes) {
+        let Some(&(_, target)) = self.targets.iter().find(|(target, _)| *target == preview) else {
             return;
         };
-        if self.is_queued(&item) || self.failed.contains(&item) || self.is_kept(&item) {
+        if self.is_queued(&preview) || self.failed.contains(&preview) || self.is_kept(&preview) {
             return;
         }
-        self.queue(item, Source::Bytes(bytes), target);
+        self.queue(preview, Source::Bytes(bytes), target);
     }
 
     /// `UiEffect::PreviewFailed`.
-    pub(crate) fn fail(&mut self, item: ItemRef) {
-        self.failed.insert(item);
+    pub(crate) fn fail(&mut self, preview: PreviewRef) {
+        self.failed.insert(preview);
     }
 
     /// Takes the worker's finished previews into the cache and its failures.
@@ -269,12 +330,12 @@ impl Previews {
 
     /// Before each draw: forgets what the last draw placed, and when the
     /// shown timeline changed, also through none (no room open, a frame
-    /// that draws no timeline pane), the failed marks, whose items may be
-    /// wanted again, the jobs waiting for the worker, which are no targets
-    /// of the timeline shown now (a frame without the pane lays out no
-    /// targets, which would drop them), and the last report: the core drops
-    /// its queue with the open room, so a room opened again reports its
-    /// wanted list even when it is the one reported last.
+    /// that draws no timeline pane), the failed marks, whose previews may
+    /// be wanted again, the jobs waiting for the worker, which are no
+    /// targets of the timeline shown now (a frame without the pane lays out
+    /// no targets, which would drop them), and the last report: the core
+    /// drops its queue with the open room, so a room opened again reports
+    /// its wanted list even when it is the one reported last.
     pub(crate) fn begin_frame(&mut self, app: &App) {
         self.placed.clear();
         let same = match &self.shown {
@@ -289,36 +350,36 @@ impl Previews {
         }
     }
 
-    /// The targets (design, "Fetching"): `on_pane`, the remote image and
-    /// sticker items whose preview has not failed among the entries with a
-    /// row on the pane, all of them, then those of `margin`, the entries
-    /// around them by distance from the pane, until the next one would take
-    /// the targets past the cache's limits, counting a kept preview's bytes,
-    /// at most its estimate (see [`Preview::counted`]), and the estimate of
-    /// one not kept yet.
+    /// The targets (design, "Fetching"): `on_pane`, the previews of the
+    /// remote items that have not failed among the entries with a row on
+    /// the pane, all of them, then those of `margin`, the entries around
+    /// them by distance from the pane, until the next one would take the
+    /// targets past the cache's limits, counting a kept preview's bytes, at
+    /// most its estimate (see [`Preview::counted`]), and the estimate of one
+    /// not kept yet.
     pub(crate) fn choose_targets<'a>(
         &self,
-        on_pane: impl IntoIterator<Item = (&'a ItemRef, Target)>,
-        margin: impl IntoIterator<Item = (&'a ItemRef, Target)>,
-    ) -> Vec<(ItemRef, Target)> {
+        on_pane: impl IntoIterator<Item = (PreviewKey<'a>, Target)>,
+        margin: impl IntoIterator<Item = (PreviewKey<'a>, Target)>,
+    ) -> Vec<(PreviewRef, Target)> {
         let cell = self.encoder.cell();
-        let cost = |item: &ItemRef, target: Target| match self.preview_of(item) {
-            Some(preview) => preview.counted(),
+        let cost = |preview: PreviewKey, target: Target| match self.preview_of(preview) {
+            Some(kept) => kept.counted(),
             None => estimate(target.size, cell),
         };
         let mut targets = Vec::new();
         let mut bytes = 0;
-        for (item, target) in on_pane {
-            bytes += cost(item, target);
-            targets.push((item.clone(), target));
+        for (preview, target) in on_pane {
+            bytes += cost(preview, target);
+            targets.push((preview.owned(), target));
         }
-        for (item, target) in margin {
-            let more = bytes + cost(item, target);
+        for (preview, target) in margin {
+            let more = bytes + cost(preview, target);
             if targets.len() >= self.limits.count || more > self.limits.bytes {
                 break;
             }
             bytes = more;
-            targets.push((item.clone(), target));
+            targets.push((preview.owned(), target));
         }
         targets
     }
@@ -340,7 +401,7 @@ impl Previews {
         let cell = self.encoder.cell();
         let height = signed(area.height);
         for slot in placed {
-            let Some(index) = self.kept.iter().position(|(item, _)| item == slot.item) else {
+            let Some(index) = self.kept.iter().position(|(kept, _)| slot.preview.is(kept)) else {
                 continue;
             };
             let preview = &self.kept[index].1;
@@ -378,7 +439,7 @@ impl Previews {
                 // pane.
                 Encoded::TmuxSixel(_) if top < 0 || bottom > height => continue,
                 Encoded::TmuxSixel(_) => self.placed.push(Placement {
-                    item: slot.item.clone(),
+                    preview: slot.preview.owned(),
                     area: visible,
                 }),
             }
@@ -392,7 +453,7 @@ impl Previews {
             if let Some(Preview {
                 encoded: Encoded::TmuxSixel(sixel),
                 ..
-            }) = self.preview_of(&placement.item)
+            }) = self.preview_of(PreviewKey::of(&placement.preview))
             {
                 Image::new(sixel).render(placement.area, buffer);
             }
@@ -401,21 +462,25 @@ impl Previews {
 
     /// After the frame's layout: `targets` from [`Previews::choose_targets`]
     /// for the timeline `app` shows. The jobs waiting for the worker whose
-    /// item is no target are dropped, the cache drops what is past its
+    /// preview is no target are dropped, the cache drops what is past its
     /// limits and no target, kept targets made for another size or cell
     /// size are encoded again, and the wanted list, the targets the cache
     /// neither keeps nor is decoding (the failed ones are no targets), is
     /// reported when it differs from the last report.
-    pub(crate) fn set_targets(&mut self, app: &App, targets: Vec<(ItemRef, Target)>) {
+    pub(crate) fn set_targets(&mut self, app: &App, targets: Vec<(PreviewRef, Target)>) {
         self.targets = targets;
         self.drop_pending();
         self.settle_cache();
-        let wanted = |(item, _): &&(ItemRef, Target)| !self.is_queued(item) && !self.is_kept(item);
-        let same = self.reported.as_ref().is_some_and(|(timeline, items)| {
+        let wanted = |(preview, _): &&(PreviewRef, Target)| {
+            !self.is_queued(preview) && !self.is_kept(preview)
+        };
+        let same = self.reported.as_ref().is_some_and(|(timeline, previews)| {
             app.shows(timeline)
-                && items
+                && previews.iter().eq(self
+                    .targets
                     .iter()
-                    .eq(self.targets.iter().filter(wanted).map(|(item, _)| item))
+                    .filter(wanted)
+                    .map(|(preview, _)| preview))
         });
         if same {
             return;
@@ -423,14 +488,14 @@ impl Previews {
         let Some(timeline) = app.shown_timeline() else {
             return;
         };
-        let items: Vec<ItemRef> = self
+        let previews: Vec<PreviewRef> = self
             .targets
             .iter()
             .filter(wanted)
-            .map(|(item, _)| item.clone())
+            .map(|(preview, _)| preview.clone())
             .collect();
-        self.reported = Some((timeline.clone(), items.clone()));
-        self.report = Some(Msg::PreviewsWanted { timeline, items });
+        self.reported = Some((timeline.clone(), previews.clone()));
+        self.report = Some(Msg::PreviewsWanted { timeline, previews });
     }
 
     /// After each draw: whether a tmux sixel preview on the screen is left
@@ -461,24 +526,25 @@ impl Previews {
             .any(|placement| !self.placed.contains(placement))
     }
 
-    fn preview_of(&self, item: &ItemRef) -> Option<&Preview> {
+    fn preview_of(&self, preview: PreviewKey<'_>) -> Option<&Preview> {
         self.kept
             .iter()
-            .find_map(|(kept, preview)| (kept == item).then_some(preview))
+            .find_map(|(kept, kept_preview)| preview.is(kept).then_some(kept_preview))
     }
 
-    fn is_kept(&self, item: &ItemRef) -> bool {
-        self.kept.iter().any(|(kept, _)| kept == item)
+    fn is_kept(&self, preview: &PreviewRef) -> bool {
+        self.kept.iter().any(|(kept, _)| kept == preview)
     }
 
-    /// Whether the item's job waits for the worker or is with it.
-    fn is_queued(&self, item: &ItemRef) -> bool {
-        self.working.as_ref() == Some(item) || self.pending.iter().any(|job| job.item == *item)
+    /// Whether the preview's job waits for the worker or is with it.
+    fn is_queued(&self, preview: &PreviewRef) -> bool {
+        self.working.as_ref() == Some(preview)
+            || self.pending.iter().any(|job| job.preview == *preview)
     }
 
-    fn queue(&mut self, item: ItemRef, source: Source, target: Target) {
+    fn queue(&mut self, preview: PreviewRef, source: Source, target: Target) {
         self.pending.push_back(Job {
-            item,
+            preview,
             source,
             target,
         });
@@ -494,11 +560,11 @@ impl Previews {
         let Some(job) = self.pending.pop_front() else {
             return;
         };
-        let item = job.item.clone();
+        let preview = job.preview.clone();
         if self.jobs.send((job, Arc::clone(&self.encoder))).is_ok() {
-            self.working = Some(item);
+            self.working = Some(preview);
         } else {
-            self.failed.insert(item);
+            self.failed.insert(preview);
             self.fail_queued();
         }
     }
@@ -508,35 +574,35 @@ impl Previews {
     fn fail_queued(&mut self) {
         self.failed.extend(self.working.take());
         self.failed
-            .extend(self.pending.drain(..).map(|job| job.item));
+            .extend(self.pending.drain(..).map(|job| job.preview));
     }
 
-    /// Drops the waiting jobs whose item is no target, which are wanted
+    /// Drops the waiting jobs whose preview is no target, which are wanted
     /// again once they are targets; the others are made for their target's
     /// current size.
     fn drop_pending(&mut self) {
         let targets = &self.targets;
-        self.pending.retain_mut(
-            |job| match targets.iter().find(|(item, _)| *item == job.item) {
+        self.pending.retain_mut(|job| {
+            match targets.iter().find(|(preview, _)| *preview == job.preview) {
                 Some(&(_, target)) => {
                     job.target = target;
                     true
                 }
                 None => false,
-            },
-        );
+            }
+        });
     }
 
     /// The worker's answer, after which it takes the next waiting job.
     fn accept(&mut self, done: Done) {
         self.working = None;
         match done {
-            Done::Ready(item, preview) => {
-                self.kept.retain(|(kept, _)| *kept != item);
-                self.kept.push((item, preview));
+            Done::Ready(preview, made) => {
+                self.kept.retain(|(kept, _)| *kept != preview);
+                self.kept.push((preview, made));
             }
-            Done::Failed(item) => {
-                self.failed.insert(item);
+            Done::Failed(preview) => {
+                self.failed.insert(preview);
             }
         }
         self.dispatch();
@@ -558,7 +624,7 @@ impl Previews {
             let Some(oldest) = self
                 .kept
                 .iter()
-                .position(|(item, _)| !targets.iter().any(|(target, _)| target == item))
+                .position(|(kept, _)| !targets.iter().any(|(target, _)| target == kept))
             else {
                 break;
             };
@@ -568,17 +634,17 @@ impl Previews {
         let mut stale: Vec<(usize, Target)> = self
             .targets
             .iter()
-            .filter_map(|(item, target)| {
-                let index = self.kept.iter().position(|(kept, _)| kept == item)?;
-                let preview = &self.kept[index].1;
-                (!preview.made_for(*target, cell)).then_some((index, *target))
+            .filter_map(|(preview, target)| {
+                let index = self.kept.iter().position(|(kept, _)| kept == preview)?;
+                let kept = &self.kept[index].1;
+                (!kept.made_for(*target, cell)).then_some((index, *target))
             })
             .collect();
         // From the last index, so that the others stay where they are.
         stale.sort_unstable_by_key(|&(index, _)| Reverse(index));
         for (index, target) in stale {
-            let (item, preview) = self.kept.remove(index);
-            self.queue(item, Source::Scaled(preview.scaled), target);
+            let (preview, kept) = self.kept.remove(index);
+            self.queue(preview, Source::Scaled(kept.scaled), target);
         }
     }
 }
@@ -655,7 +721,7 @@ fn signed(rows: u16) -> isize {
 
 /// A preview for the worker to make.
 struct Job {
-    item: ItemRef,
+    preview: PreviewRef,
     source: Source,
     target: Target,
 }
@@ -669,8 +735,8 @@ enum Source {
 
 /// What the worker answers a job with.
 enum Done {
-    Ready(ItemRef, Preview),
-    Failed(ItemRef),
+    Ready(PreviewRef, Preview),
+    Failed(PreviewRef),
 }
 
 /// A preview as the cache keeps it.
@@ -776,36 +842,38 @@ enum Failure {
 /// The worker's work on one job (see [`make`]).
 fn prepare(job: Job, encoder: &PreviewEncoder) -> Done {
     let Job {
-        item,
+        preview,
         source,
         target,
     } = job;
-    answer(item, || make(source, target, encoder))
+    answer(preview, || make(source, target, encoder))
 }
 
-/// The worker's answer for `item`: the preview `make` makes, or a failed
-/// preview, logged at `debug` (design, "Logging"). A panic while making it,
-/// a decoder's or an encoder's on an image anyone in the room sent, fails
+/// The worker's answer for `preview`: the preview `make` makes, or a
+/// failed preview, logged at `debug` with its item alone, never a link
+/// preview's image (design, "Logging"). A panic while making it, a
+/// decoder's or an encoder's on an image anyone in the room sent, fails
 /// this preview alone: the panic hook logs the panic at `warn` for this
 /// thread and leaves the terminal alone (see
 /// `terminal::install_panic_hook`), this logs its item at `debug`, and the
 /// worker goes on with the next job.
-fn answer(item: ItemRef, make: impl FnOnce() -> Result<Preview, Failure>) -> Done {
+fn answer(preview: PreviewRef, make: impl FnOnce() -> Result<Preview, Failure>) -> Done {
     // Nothing `make` touches is used after a panic: the job's file or
     // image is its own, and the encoder is only read.
+    let item = &preview.item;
     match panic::catch_unwind(AssertUnwindSafe(make)) {
-        Ok(Ok(preview)) => Done::Ready(item, preview),
+        Ok(Ok(made)) => Done::Ready(preview, made),
         Ok(Err(Failure::Decode(error))) => {
             debug!(?item, "a timeline preview could not be decoded: {error}");
-            Done::Failed(item)
+            Done::Failed(preview)
         }
         Ok(Err(Failure::Encode(error))) => {
             debug!(?item, "a timeline preview could not be encoded: {error}");
-            Done::Failed(item)
+            Done::Failed(preview)
         }
         Err(_) => {
             debug!(?item, "a timeline preview's worker panicked");
-            Done::Failed(item)
+            Done::Failed(preview)
         }
     }
 }

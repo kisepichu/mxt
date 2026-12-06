@@ -21,6 +21,14 @@ fn item(n: u32) -> ItemRef {
     ItemRef::Remote(EventId::new(format!("${n}:example.org")))
 }
 
+/// The own image of the item `$<n>`.
+fn media(n: u32) -> PreviewRef {
+    PreviewRef {
+        item: item(n),
+        part: PreviewPart::Media,
+    }
+}
+
 /// The image message with the event `$<n>` and the image's `dimensions`.
 fn image(n: u32, dimensions: (u32, u32)) -> TimelineEntry {
     with_content(
@@ -56,6 +64,7 @@ fn with_content(n: u32, content: MessageContent) -> TimelineEntry {
         edited: false,
         send_state: None,
         thread_summary: None,
+        link_previews: Vec::new(),
     })
 }
 
@@ -122,16 +131,16 @@ fn previews_of(screen: &mut Screen) -> &mut Previews {
 
 /// The entries with a row on the pane and the wanted list a frame reports,
 /// if it reports one.
-type Frame = (Option<(usize, usize)>, Option<Vec<ItemRef>>);
+type Frame = (Option<(usize, usize)>, Option<Vec<PreviewRef>>);
 
 fn frame(app: &App, screen: &mut Screen) -> Frame {
     let visible = screen.draw(app, None).timeline;
     let wanted = previews_of(screen)
         .take_report()
         .map(|report| match report {
-            Msg::PreviewsWanted { timeline, items } => {
+            Msg::PreviewsWanted { timeline, previews } => {
                 assert_eq!(timeline, TimelineId::main(RoomId::new(ROOM)));
-                items
+                previews
             }
             other => panic!("not a list: {other:?}"),
         });
@@ -139,7 +148,7 @@ fn frame(app: &App, screen: &mut Screen) -> Frame {
 }
 
 /// The wanted list a frame reports.
-fn wanted(app: &App, screen: &mut Screen) -> Option<Vec<ItemRef>> {
+fn wanted(app: &App, screen: &mut Screen) -> Option<Vec<PreviewRef>> {
     frame(app, screen).1
 }
 
@@ -164,20 +173,24 @@ fn settle(previews: &mut Previews) {
 fn show(screen: &mut Screen, items: &[u32], bytes: &MediaBytes) {
     let previews = previews_of(screen);
     for &n in items {
-        previews.show(item(n), bytes.clone());
+        previews.show(media(n), bytes.clone());
     }
     settle(previews);
 }
 
-fn kept(previews: &Previews) -> Vec<ItemRef> {
-    let mut kept: Vec<ItemRef> = previews.kept.iter().map(|(item, _)| item.clone()).collect();
-    kept.sort_by_key(|item| format!("{item:?}"));
+fn kept(previews: &Previews) -> Vec<PreviewRef> {
+    let mut kept: Vec<PreviewRef> = previews
+        .kept
+        .iter()
+        .map(|(preview, _)| preview.clone())
+        .collect();
+    kept.sort_by_key(|preview| format!("{preview:?}"));
     kept
 }
 
-fn items(numbers: &[u32]) -> Vec<ItemRef> {
-    let mut items: Vec<ItemRef> = numbers.iter().copied().map(item).collect();
-    items.sort_by_key(|item| format!("{item:?}"));
+fn items(numbers: &[u32]) -> Vec<PreviewRef> {
+    let mut items: Vec<PreviewRef> = numbers.iter().copied().map(media).collect();
+    items.sort_by_key(|preview| format!("{preview:?}"));
     items
 }
 
@@ -226,14 +239,14 @@ fn the_worker_scales_an_image_to_its_reserved_size_and_encodes_it() {
     let size = reserve(Some((64, 32)), 60, ImageRows::new(8).unwrap(), CELL);
     assert_eq!(size, Size::new(7, 2));
     let job = Job {
-        item: item(1),
+        preview: media(1),
         source: Source::Bytes(png(64, 32)),
         target: Target { size, scale: true },
     };
     let Done::Ready(ready, preview) = prepare(job, &encoder) else {
         panic!("the preview failed");
     };
-    assert_eq!(ready, item(1));
+    assert_eq!(ready, media(1));
     assert!(matches!(
         preview.encoded,
         Encoded::Sliced(SlicedProtocol::Halfblocks(_))
@@ -245,7 +258,7 @@ fn the_worker_scales_an_image_to_its_reserved_size_and_encodes_it() {
 
     // Without dimensions only the image's own size, not the box.
     let job = Job {
-        item: item(2),
+        preview: media(2),
         source: Source::Bytes(png(64, 32)),
         target: Target {
             size: Size::new(60, 8),
@@ -260,17 +273,17 @@ fn the_worker_scales_an_image_to_its_reserved_size_and_encodes_it() {
     let mut truncated = png(64, 32).as_bytes().to_vec();
     truncated.truncate(truncated.len() / 2);
     let job = Job {
-        item: item(3),
+        preview: media(3),
         source: Source::Bytes(truncated.into()),
         target: Target { size, scale: true },
     };
-    assert!(matches!(prepare(job, &encoder), Done::Failed(failed) if failed == item(3)));
+    assert!(matches!(prepare(job, &encoder), Done::Failed(failed) if failed == media(3)));
 }
 
 #[test]
 fn a_panic_while_making_a_preview_fails_that_preview_alone() {
-    let done = answer(item(1), || panic!("a decoder's bug"));
-    assert!(matches!(done, Done::Failed(failed) if failed == item(1)));
+    let done = answer(media(1), || panic!("a decoder's bug"));
+    assert!(matches!(done, Done::Failed(failed) if failed == media(1)));
 }
 
 /// Thirty messages of two rows, with images of four rows at 5 and 25 and a
@@ -300,14 +313,14 @@ fn the_wanted_list_holds_the_images_on_the_pane_then_those_near_it() {
     for _ in 0..19 {
         press(&mut app, "k");
     }
-    let targets = vec![item(12), item(5)];
+    let targets = vec![media(12), media(5)];
     assert_eq!(frame(&app, &mut screen), (Some((10, 15)), Some(targets)));
     // A frame with the same pane reports nothing.
     assert_eq!(frame(&app, &mut screen), (Some((10, 15)), None));
     // A kept preview and a failed one are no longer wanted.
     show(&mut screen, &[12], &png(100, 50));
-    assert_eq!(wanted(&app, &mut screen), Some(vec![item(5)]));
-    previews_of(&mut screen).fail(item(5));
+    assert_eq!(wanted(&app, &mut screen), Some(vec![media(5)]));
+    previews_of(&mut screen).fail(media(5));
     assert_eq!(wanted(&app, &mut screen), Some(vec![]));
     assert_eq!(wanted(&app, &mut screen), None);
 }
@@ -317,7 +330,7 @@ fn a_failed_preview_leaves_its_line_alone_until_another_timeline_is_shown() {
     let (mut app, mut screen) = thirty_messages();
     // The pane shows 24 to 29, the image at 25 with its rows.
     assert_eq!(frame(&app, &mut screen), (Some((24, 29)), None));
-    previews_of(&mut screen).fail(item(25));
+    previews_of(&mut screen).fail(media(25));
     // Its two rows are gone: 23 has a row on the pane now.
     assert_eq!(frame(&app, &mut screen), (Some((23, 29)), Some(vec![])));
 
@@ -330,7 +343,7 @@ fn a_failed_preview_leaves_its_line_alone_until_another_timeline_is_shown() {
         timeline: TimelineId::main(RoomId::new(ROOM)),
         diffs: vec![TimelineDiff::Reset(thirty())],
     });
-    let wanted = Some(vec![item(25)]);
+    let wanted = Some(vec![media(25)]);
     assert_eq!(frame(&app, &mut screen), (Some((24, 29)), wanted));
 }
 
@@ -352,13 +365,13 @@ fn a_room_back_after_it_was_gone_reports_its_wanted_list_again() {
         timeline: TimelineId::main(RoomId::new(ROOM)),
         diffs: vec![TimelineDiff::Reset(thirty())],
     });
-    let wanted = Some(vec![item(25)]);
+    let wanted = Some(vec![media(25)]);
     assert_eq!(frame(&app, &mut screen), (Some((24, 29)), wanted));
 }
 
 /// Twenty images of four rows, a pane of 8 rows with the two at 10 and 11,
 /// and the list of the frame that shows them.
-fn twenty_images(limits: Limits) -> (App, Screen, Option<Vec<ItemRef>>) {
+fn twenty_images(limits: Limits) -> (App, Screen, Option<Vec<PreviewRef>>) {
     let entries = (0..20).map(|n| image(n, (100, 50))).collect();
     let mut screen = screen(12, previews(2, tmux(), limits));
     let mut app = open(&mut screen, entries);
@@ -379,7 +392,7 @@ fn the_targets_stop_at_the_cache_s_count_and_stay_kept_while_idle() {
     // The two on the pane, then the nearest, below first.
     assert_eq!(
         wanted_first,
-        Some(vec![item(10), item(11), item(12), item(9)])
+        Some(vec![media(10), media(11), media(12), media(9)])
     );
     show(&mut screen, &[10, 11, 12, 9], &png(100, 50));
     assert_eq!(wanted(&app, &mut screen), Some(vec![]));
@@ -397,7 +410,7 @@ fn a_pane_holding_more_previews_than_the_cache_keeps_them_all() {
         count: 1,
         ..Limits::DEFAULT
     });
-    assert_eq!(wanted_first, Some(vec![item(10), item(11)]));
+    assert_eq!(wanted_first, Some(vec![media(10), media(11)]));
     show(&mut screen, &[10, 11], &png(100, 50));
     assert_eq!(wanted(&app, &mut screen), Some(vec![]));
     assert_eq!(wanted(&app, &mut screen), None);
@@ -414,7 +427,7 @@ fn the_targets_stop_at_the_cache_s_bytes() {
         ..Limits::DEFAULT
     };
     let (_, _, wanted_first) = twenty_images(limits);
-    assert_eq!(wanted_first, Some(vec![item(10), item(11), item(12)]));
+    assert_eq!(wanted_first, Some(vec![media(10), media(11), media(12)]));
 }
 
 #[test]
@@ -432,7 +445,7 @@ fn a_scroll_lets_the_cache_drop_previews_that_are_no_targets_past_its_limit() {
     }
     let (visible, wanted) = frame(&app, &mut screen);
     assert_eq!(visible, Some((13, 14)));
-    assert_eq!(wanted, Some(vec![item(13), item(14), item(15)]));
+    assert_eq!(wanted, Some(vec![media(13), media(14), media(15)]));
     assert_eq!(kept(previews_of(&mut screen)), items(&[9, 10, 11, 12]));
     show(&mut screen, &[13, 14, 15], &png(100, 50));
     assert_eq!(kept(previews_of(&mut screen)), items(&[12, 13, 14, 15]));
@@ -446,9 +459,9 @@ fn a_job_whose_item_scrolled_away_is_dropped_before_it_is_decoded() {
     });
     // 10 goes to the worker, 11 waits for it.
     let previews = previews_of(&mut screen);
-    previews.show(item(10), png(100, 50));
-    previews.show(item(11), png(100, 50));
-    assert_eq!(previews.working, Some(item(10)));
+    previews.show(media(10), png(100, 50));
+    previews.show(media(11), png(100, 50));
+    assert_eq!(previews.working, Some(media(10)));
     assert_eq!(previews.pending.len(), 1);
     // Down to 14: the pane shows 13 and 14, and neither 10 nor 11 is a
     // target.
@@ -457,7 +470,10 @@ fn a_job_whose_item_scrolled_away_is_dropped_before_it_is_decoded() {
     }
     let (visible, wanted) = frame(&app, &mut screen);
     assert_eq!(visible, Some((13, 14)));
-    assert_eq!(wanted, Some(vec![item(13), item(14), item(15), item(12)]));
+    assert_eq!(
+        wanted,
+        Some(vec![media(13), media(14), media(15), media(12)])
+    );
     let previews = previews_of(&mut screen);
     assert!(previews.pending.is_empty());
     // 10 was decoded already; 11 never is.
@@ -467,7 +483,7 @@ fn a_job_whose_item_scrolled_away_is_dropped_before_it_is_decoded() {
     for _ in 0..4 {
         press(&mut app, "k");
     }
-    let wanted = Some(vec![item(11), item(12), item(9)]);
+    let wanted = Some(vec![media(11), media(12), media(9)]);
     assert_eq!(frame(&app, &mut screen), (Some((10, 11)), wanted));
 }
 
@@ -478,8 +494,8 @@ fn the_jobs_of_a_room_that_is_gone_are_dropped_before_they_are_decoded() {
         ..Limits::DEFAULT
     });
     let previews = previews_of(&mut screen);
-    previews.show(item(10), png(100, 50));
-    previews.show(item(11), png(100, 50));
+    previews.show(media(10), png(100, 50));
+    previews.show(media(11), png(100, 50));
     assert_eq!(previews.pending.len(), 1);
     // A frame without a room, which lays out no targets.
     app.update(Msg::RoomRemoved(RoomId::new(ROOM)));
@@ -505,9 +521,9 @@ fn tiny() -> Preview {
 fn past_64_previews_the_cache_drops_the_least_recently_drawn_that_is_no_target() {
     let mut previews = previews(8, tmux(), Limits::DEFAULT);
     let target = tiny().target;
-    previews.targets = vec![(item(0), target)];
+    previews.targets = vec![(media(0), target)];
     for n in 0..64 {
-        previews.accept(Done::Ready(item(n), tiny()));
+        previews.accept(Done::Ready(media(n), tiny()));
     }
     previews.settle_cache();
     assert_eq!(previews.kept.len(), 64);
@@ -515,24 +531,24 @@ fn past_64_previews_the_cache_drops_the_least_recently_drawn_that_is_no_target()
     let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 10));
     let drawn = item(1);
     let placed = Placed {
-        item: &drawn,
+        preview: PreviewKey::media(&drawn),
         top: 0,
         target,
     };
     let area = buffer.area;
     previews.draw(&mut buffer, area, [placed], &[]);
-    previews.accept(Done::Ready(item(64), tiny()));
+    previews.accept(Done::Ready(media(64), tiny()));
     previews.settle_cache();
     assert_eq!(previews.kept.len(), 64);
     let kept = kept(&previews);
-    assert!(kept.contains(&item(0)) && kept.contains(&item(1)));
-    assert!(!kept.contains(&item(2)), "{kept:?}");
+    assert!(kept.contains(&media(0)) && kept.contains(&media(1)));
+    assert!(!kept.contains(&media(2)), "{kept:?}");
 }
 
 #[test]
 fn past_64_mib_the_cache_drops_the_least_recently_drawn_that_is_no_target() {
     let mut previews = previews(8, tmux(), Limits::DEFAULT);
-    previews.targets = vec![(item(0), tiny().target)];
+    previews.targets = vec![(media(0), tiny().target)];
     // About 16 MB each: four fit in 64 MiB, five do not.
     let large = || {
         let Preview {
@@ -544,11 +560,11 @@ fn past_64_mib_the_cache_drops_the_least_recently_drawn_that_is_no_target() {
         Preview::new(DynamicImage::new_rgba8(2000, 2000), encoded, target, cell)
     };
     for n in 0..4 {
-        previews.accept(Done::Ready(item(n), large()));
+        previews.accept(Done::Ready(media(n), large()));
     }
     previews.settle_cache();
     assert_eq!(previews.kept.len(), 4);
-    previews.accept(Done::Ready(item(4), large()));
+    previews.accept(Done::Ready(media(4), large()));
     previews.settle_cache();
     assert_eq!(kept(&previews), items(&[0, 2, 3, 4]));
 }
@@ -580,7 +596,7 @@ fn past_its_bytes_the_cache_counts_what_a_kitty_preview_holds() {
     };
     let mut previews = previews(8, tmux(), limits);
     for n in 0..3 {
-        previews.accept(Done::Ready(item(n), kitty()));
+        previews.accept(Done::Ready(media(n), kitty()));
     }
     previews.settle_cache();
     // Three fit as estimated, two as held.
@@ -661,7 +677,7 @@ fn a_preview_cut_at_the_pane_s_top_shows_its_visible_rows() {
     let Some(Preview {
         encoded: Encoded::Sliced(sliced),
         ..
-    }) = previews.preview_of(&item(0))
+    }) = previews.preview_of(PreviewKey::media(&item(0)))
     else {
         panic!("not kept");
     };
@@ -742,7 +758,7 @@ fn a_preview_for_another_cell_size_is_encoded_again_and_not_drawn_meanwhile() {
     screen.draw(&app, None);
     assert!(!any_sixel(&screen));
     assert!(screen.again);
-    assert!(previews_of(&mut screen).is_queued(&item(2)));
+    assert!(previews_of(&mut screen).is_queued(&media(2)));
     screen.repaint();
     screen.draw(&app, None);
     assert!(!any_sixel(&screen));
@@ -754,7 +770,8 @@ fn a_preview_for_another_cell_size_is_encoded_again_and_not_drawn_meanwhile() {
     screen.draw(&app, None);
     assert!(sixel(screen.cell(2, 5)));
     assert!(!screen.again);
-    let preview = previews_of(&mut screen).preview_of(&item(2)).unwrap();
+    let preview = previews_of(&mut screen).preview_of(PreviewKey::media(&item(2)));
+    let preview = preview.unwrap();
     assert_eq!(preview.encoded.size(), Size::new(10, 2));
 }
 

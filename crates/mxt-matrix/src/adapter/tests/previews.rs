@@ -17,18 +17,19 @@ use matrix_sdk::ruma::{
     media::Method,
     serde::Raw,
 };
+use mxt_core::timeline::{PreviewPart, PreviewRef};
 use serde_json::json;
 use wiremock::ResponseTemplate;
 
 use super::*;
 
 /// The authenticated media endpoints the SDK uses with Matrix 1.12.
-const DOWNLOAD: &str = "/_matrix/client/v1/media/download/";
-const THUMBNAIL: &str = "/_matrix/client/v1/media/thumbnail/";
+pub(super) const DOWNLOAD: &str = "/_matrix/client/v1/media/download/";
+pub(super) const THUMBNAIL: &str = "/_matrix/client/v1/media/thumbnail/";
 /// The 10 MiB limit.
 const LIMIT: u64 = 10 * 1024 * 1024;
 /// 11 MiB, above the 10 MiB limit.
-const TOO_LARGE: u64 = 11 * 1024 * 1024;
+pub(super) const TOO_LARGE: u64 = 11 * 1024 * 1024;
 
 fn mxc(media: &str) -> OwnedMxcUri {
     OwnedMxcUri::from(format!("mxc://example.org/{media}"))
@@ -52,7 +53,7 @@ fn info(size: Option<u64>, thumbnail: Option<MediaSource>) -> ImageInfo {
 }
 
 /// The request paths that name `media`.
-fn naming(requests: &[Request], media: &str) -> usize {
+pub(super) fn naming(requests: &[Request], media: &str) -> usize {
     let suffix = format!("/example.org/{media}");
     requests
         .iter()
@@ -71,7 +72,7 @@ fn not_found(status: u16) -> ResponseTemplate {
 impl Adapter {
     /// `event`, built by the factory, synced into `ROOM` as `$<name>`, once
     /// the timeline has it.
-    async fn sync_event(
+    pub(super) async fn sync_event(
         &mut self,
         name: &str,
         event: impl Into<Raw<AnySyncTimelineEvent>>,
@@ -103,7 +104,7 @@ impl Adapter {
     /// `bytes` encrypted and uploaded as `media`: the file's encryption info
     /// and the ciphertext the server keeps. The upload asks for the
     /// homeserver's upload limit first.
-    async fn encrypted(&self, media: &str, bytes: &[u8]) -> (EncryptedFile, Vec<u8>) {
+    pub(super) async fn encrypted(&self, media: &str, bytes: &[u8]) -> (EncryptedFile, Vec<u8>) {
         let server = &self.server;
         server
             .mock_authenticated_media_config()
@@ -120,27 +121,37 @@ impl Adapter {
         (file, uploaded.await.unwrap())
     }
 
-    /// The answer to `FetchPreview` for `item` in `ROOM`: its bytes, or
-    /// `None` for `PreviewFailed`.
+    /// The answer to `FetchPreview` for the own image of `item` in `ROOM`:
+    /// its bytes, or `None` for `PreviewFailed`.
     async fn preview(&mut self, item: &ItemRef) -> Option<Vec<u8>> {
+        self.fetch_preview(PreviewRef {
+            item: item.clone(),
+            part: PreviewPart::Media,
+        })
+        .await
+    }
+
+    /// The answer to `FetchPreview` for `preview` in `ROOM`: its bytes, or
+    /// `None` for `PreviewFailed`.
+    pub(super) async fn fetch_preview(&mut self, preview: PreviewRef) -> Option<Vec<u8>> {
         self.effect(MatrixEffect::FetchPreview {
             room: room(),
-            item: item.clone(),
+            preview: preview.clone(),
         });
         match self.core.report().await {
             Msg::PreviewFetched {
                 room: answered,
-                item: fetched,
+                preview: fetched,
                 bytes,
             } => {
-                assert_eq!((&answered, &fetched), (&room(), item));
+                assert_eq!((&answered, &fetched), (&room(), &preview));
                 Some(bytes.as_bytes().to_vec())
             }
             Msg::PreviewFailed {
                 room: answered,
-                item: failed,
+                preview: failed,
             } => {
-                assert_eq!((&answered, &failed), (&room(), item));
+                assert_eq!((&answered, &failed), (&room(), &preview));
                 None
             }
             other => panic!("not the answer of the preview: {other:?}"),
@@ -149,7 +160,7 @@ impl Adapter {
 
     /// The server's 640 by 480 thumbnail, scaled and not animated, answered
     /// with `status`, expected once.
-    async fn mock_thumbnail(&self, status: u16) {
+    pub(super) async fn mock_thumbnail(&self, status: u16) {
         let thumbnail = self
             .server
             .mock_authed_media_thumbnail(Method::Scale, 640, 480, false);
@@ -412,7 +423,10 @@ async fn a_text_message_or_a_room_that_is_not_open_answers_preview_failed() {
 
     adapter.effect(MatrixEffect::FetchPreview {
         room: RoomId::new("!other:example.org"),
-        item: sent(),
+        preview: PreviewRef {
+            item: sent(),
+            part: PreviewPart::Media,
+        },
     });
     assert!(matches!(
         adapter.core.report().await,
@@ -424,7 +438,7 @@ async fn a_text_message_or_a_room_that_is_not_open_answers_preview_failed() {
 
 #[tokio::test]
 async fn a_fetch_that_stalls_answers_preview_failed_after_the_timeout() {
-    let mut adapter = Adapter::start_with(Duration::from_millis(200)).await;
+    let mut adapter = Adapter::start_with(Duration::from_millis(200), true).await;
     // Answered only after the test stops waiting for the adapter.
     let stalled = ResponseTemplate::new(200)
         .set_body_raw(b"thumbnail".to_vec(), "application/octet-stream")

@@ -43,8 +43,8 @@ use mxt_core::{
     msg::Msg,
     rich::{Block, Inline, RichText},
     timeline::{
-        ItemRef, MessageContent, ReactionGroup, ReactionSender, ReplyPreview, SendState,
-        ThreadSummary, TimelineDiff, TimelineEntry, TimelineItem,
+        ItemRef, MessageContent, PreviewPart, PreviewRef, ReactionGroup, ReactionSender,
+        ReplyPreview, SendState, ThreadSummary, TimelineDiff, TimelineEntry, TimelineItem,
     },
 };
 use tokio::{
@@ -57,6 +57,7 @@ use crate::{
     Error,
     error::{brief_sdk, timeline_error, without_url},
     html::render_html,
+    link_previews,
     send_queue::Edits,
 };
 
@@ -94,11 +95,15 @@ impl Subscription {
     /// members are loaded in the background, and the senders' names arrive
     /// as `Set` diffs; a thread's timeline does not load them again. The
     /// names of the reactions' senders are read from the store before the
-    /// items they are on are converted (see `ReactorNames`).
+    /// items they are on are converted (see `ReactorNames`). With
+    /// `link_previews` (`ui.timeline.link_previews`) each conversion of a
+    /// message reads the link previews it carries (see the `link_previews`
+    /// module).
     pub(crate) async fn start(
         sdk_room: &Room,
         id: TimelineId,
         to_core: UnboundedSender<Msg>,
+        link_previews: bool,
     ) -> Result<Subscription, Error> {
         let focus = match &id.thread {
             // The SDK makes no item of an event in a thread, remote or
@@ -112,7 +117,6 @@ impl Subscription {
         };
         let built = sdk_room.timeline_builder().with_focus(focus).build().await;
         let timeline = Arc::new(built.map_err(timeline_error)?);
-        let me = sdk_room.own_user_id().to_owned();
         let (items, diffs) = timeline.subscribe().await;
         let (to_fetch, fetches) = mpsc::unbounded_channel();
         let mut replies = ReplyDetails {
@@ -120,11 +124,16 @@ impl Subscription {
             to_fetch,
         };
         items.iter().for_each(|item| replies.see(item));
-        let mut names = ReactorNames::default();
-        names
-            .learn(sdk_room, &me, items.iter().map(|item| &**item))
+        let mut conversion = Conversion {
+            me: sdk_room.own_user_id().to_owned(),
+            names: ReactorNames::default(),
+            link_previews,
+        };
+        conversion
+            .names
+            .learn(sdk_room, &conversion.me, items.iter().map(|item| &**item))
             .await;
-        let entries = items.iter().map(|item| entry(item, &me, &names)).collect();
+        let entries = items.iter().map(|item| entry(item, &conversion)).collect();
         let reset = vec![TimelineDiff::Reset(entries)];
         let _ = to_core.send(Msg::Timeline {
             timeline: id.clone(),
@@ -135,10 +144,9 @@ impl Subscription {
         tasks.spawn(forward(
             id.clone(),
             room,
-            me,
             diffs,
             replies,
-            names,
+            conversion,
             to_core,
         ));
         tasks.spawn(fetch_reply_details(timeline.clone(), fetches));
@@ -218,22 +226,22 @@ impl Subscription {
 async fn forward(
     id: TimelineId,
     room: Room,
-    me: OwnedUserId,
     diffs: impl Stream<Item = Vec<VectorDiff<Arc<sdk::TimelineItem>>>>,
     mut replies: ReplyDetails,
-    mut names: ReactorNames,
+    mut conversion: Conversion,
     to_core: UnboundedSender<Msg>,
 ) {
     let mut diffs = pin!(diffs);
     while let Some(batch) = diffs.next().await {
-        names
-            .learn(&room, &me, batch.iter().flat_map(diff_items))
+        conversion
+            .names
+            .learn(&room, &conversion.me, batch.iter().flat_map(diff_items))
             .await;
         let diffs = batch
             .into_iter()
             .map(|diff| {
                 replies.see_diff(&diff);
-                timeline_diff(diff, &me, &names)
+                timeline_diff(diff, &conversion)
             })
             .collect();
         let changed = Msg::Timeline {
@@ -267,6 +275,17 @@ fn diff_items(
         .flatten()
         .chain(value)
         .map(|item| &**item)
+}
+
+/// What the SDK's items become core entries with: the user, whose own
+/// reactions are marked; the names of the reactions' senders; and whether
+/// items carry the link previews of their messages
+/// (`ui.timeline.link_previews`; design, "Link previews" in "Matrix
+/// adapter").
+struct Conversion {
+    me: OwnedUserId,
+    names: ReactorNames,
+    link_previews: bool,
 }
 
 /// The display names of the reactions' senders (design, "Reactions" in
@@ -500,28 +519,37 @@ pub(crate) async fn message_type(
     .await
 }
 
-/// The image of `item`, for the message view and the timeline's previews:
-/// the info and the source of an image message, with its latest edit
-/// applied, or of a sticker (ruma-events `sticker.rs:59-97`); `None` for
-/// any other item.
+/// The image of `preview`, for the message view and the timeline's
+/// previews. `Media`: the info and the source of an image message, with its
+/// latest edit applied, or of a sticker (ruma-events `sticker.rs:59-97`);
+/// `None` for any other item. `Link`: those of the item's link preview at
+/// `index` while its image is still `image` (design, "Link previews" in
+/// "Matrix adapter"); `None` otherwise.
 pub(crate) async fn preview_media(
     timeline: &Timeline,
-    item: &ItemRef,
+    preview: &PreviewRef,
 ) -> Result<Option<(Option<ImageInfo>, MediaSource)>, Error> {
-    with_event(timeline, item, |event| {
-        let content = event.content();
-        if let Some(sticker) = content.as_sticker() {
-            let sticker = sticker.content();
-            return Some((Some(sticker.info.clone()), sticker.source.clone().into()));
-        }
-        match content.as_message()?.msgtype() {
-            MessageType::Image(image) => {
-                Some((image.info.as_deref().cloned(), image.source.clone()))
-            }
-            _ => None,
+    with_event(timeline, &preview.item, |event| match &preview.part {
+        PreviewPart::Media => own_media(event),
+        PreviewPart::Link { index, image } => {
+            let (info, source) = link_previews::image(event, *index, image)?;
+            Some((Some(info), source))
         }
     })
     .await
+}
+
+/// The image of an image message or a sticker, for `preview_media`.
+fn own_media(event: &EventTimelineItem) -> Option<(Option<ImageInfo>, MediaSource)> {
+    let content = event.content();
+    if let Some(sticker) = content.as_sticker() {
+        let sticker = sticker.content();
+        return Some((Some(sticker.info.clone()), sticker.source.clone().into()));
+    }
+    match content.as_message()?.msgtype() {
+        MessageType::Image(image) => Some((image.info.as_deref().cloned(), image.source.clone())),
+        _ => None,
+    }
 }
 
 /// `f` of the event of `item` in `timeline`.
@@ -586,23 +614,22 @@ fn outgoing_content(body: &RenderedBody) -> RoomMessageEventContentWithoutRelati
 
 fn timeline_diff(
     diff: VectorDiff<Arc<sdk::TimelineItem>>,
-    me: &ruma::UserId,
-    names: &ReactorNames,
+    conversion: &Conversion,
 ) -> TimelineDiff {
     let entries = |items: matrix_sdk_ui::eyeball_im::Vector<Arc<sdk::TimelineItem>>| {
-        items.iter().map(|item| entry(item, me, names)).collect()
+        items.iter().map(|item| entry(item, conversion)).collect()
     };
     match diff {
         VectorDiff::Append { values } => TimelineDiff::Append(entries(values)),
         VectorDiff::Clear => TimelineDiff::Clear,
-        VectorDiff::PushFront { value } => TimelineDiff::PushFront(entry(&value, me, names)),
-        VectorDiff::PushBack { value } => TimelineDiff::PushBack(entry(&value, me, names)),
+        VectorDiff::PushFront { value } => TimelineDiff::PushFront(entry(&value, conversion)),
+        VectorDiff::PushBack { value } => TimelineDiff::PushBack(entry(&value, conversion)),
         VectorDiff::PopFront => TimelineDiff::PopFront,
         VectorDiff::PopBack => TimelineDiff::PopBack,
         VectorDiff::Insert { index, value } => {
-            TimelineDiff::Insert(index, entry(&value, me, names))
+            TimelineDiff::Insert(index, entry(&value, conversion))
         }
-        VectorDiff::Set { index, value } => TimelineDiff::Set(index, entry(&value, me, names)),
+        VectorDiff::Set { index, value } => TimelineDiff::Set(index, entry(&value, conversion)),
         VectorDiff::Remove { index } => TimelineDiff::Remove(index),
         VectorDiff::Truncate { length } => TimelineDiff::Truncate(length),
         VectorDiff::Reset { values } => TimelineDiff::Reset(entries(values)),
@@ -611,34 +638,40 @@ fn timeline_diff(
 
 /// Every SDK item becomes one entry, so indices stay the SDK's: what the
 /// first release does not show becomes `Hidden`.
-fn entry(item: &sdk::TimelineItem, me: &ruma::UserId, names: &ReactorNames) -> TimelineEntry {
+fn entry(item: &sdk::TimelineItem, conversion: &Conversion) -> TimelineEntry {
     match item.kind() {
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(day)) => {
             TimelineEntry::DateDivider(timestamp(*day))
         }
         TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => TimelineEntry::ReadMarker,
         TimelineItemKind::Virtual(VirtualTimelineItem::TimelineStart) => TimelineEntry::Hidden,
-        TimelineItemKind::Event(event) => event_entry(event, me, names),
+        TimelineItemKind::Event(event) => event_entry(event, conversion),
     }
 }
 
 /// Messages and other message-like events, calls included, are items; state
-/// events and membership changes are hidden.
-fn event_entry(
-    event: &EventTimelineItem,
-    me: &ruma::UserId,
-    names: &ReactorNames,
-) -> TimelineEntry {
-    let (content, reply, reactions, edited, thread) = match event.content() {
+/// events and membership changes are hidden. Only `m.room.message` items
+/// carry link previews, read with each conversion while they are on
+/// (design, "Link previews" in "Matrix adapter"): not a sticker, a redacted
+/// message, whose JSON the SDK has cleared, nor a message that could not be
+/// decrypted.
+fn event_entry(event: &EventTimelineItem, conversion: &Conversion) -> TimelineEntry {
+    let (content, reply, reactions, edited, thread, link_previews) = match event.content() {
         TimelineItemContent::MsgLike(msg_like) => (
             msg_like_content(&msg_like.kind),
             msg_like.in_reply_to.as_ref().map(reply_preview),
-            reaction_groups(&msg_like.reactions, me, names),
+            reaction_groups(&msg_like.reactions, &conversion.me, &conversion.names),
             matches!(&msg_like.kind, MsgLikeKind::Message(message) if message.is_edited()),
             thread_summary(msg_like.thread_summary.as_ref()),
+            match &msg_like.kind {
+                MsgLikeKind::Message(_) if conversion.link_previews => {
+                    link_previews::link_previews(event)
+                }
+                _ => Vec::new(),
+            },
         ),
         other => match other_content(other) {
-            Some(content) => (content, None, Vec::new(), false, None),
+            Some(content) => (content, None, Vec::new(), false, None, Vec::new()),
             None => return TimelineEntry::Hidden,
         },
     };
@@ -653,6 +686,7 @@ fn event_entry(
         edited,
         send_state: event.send_state().map(send_state),
         thread_summary: thread,
+        link_previews,
     })
 }
 

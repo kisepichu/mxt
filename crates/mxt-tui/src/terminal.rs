@@ -343,8 +343,8 @@ impl Tui {
     ///   [`Images::insert`]); a failure becomes `Msg::EffectFailed`. Without
     ///   previews it does nothing (the core does not fetch images then).
     /// - `ShowPreview` hands the image to the previews' worker, and
-    ///   `PreviewFailed` leaves the item its text line; both do nothing
-    ///   without previews.
+    ///   `PreviewFailed` leaves the preview out; both do nothing without
+    ///   previews.
     /// - `OpenPath` and `OpenUrl` run `files.opener` (see
     ///   [`Opener::open`]), `OpenUrl` only for `http://` and `https://`
     ///   URLs. A refusal or a failure to start it becomes `Msg::EffectFailed`.
@@ -408,14 +408,14 @@ impl Tui {
                     msgs.push(cannot_show(error));
                 }
             }
-            UiEffect::ShowPreview { item, bytes } => {
+            UiEffect::ShowPreview { preview, bytes } => {
                 if let Some(previews) = &mut self.previews {
-                    previews.show(item, bytes);
+                    previews.show(preview, bytes);
                 }
             }
-            UiEffect::PreviewFailed(item) => {
+            UiEffect::PreviewFailed(preview) => {
                 if let Some(previews) = &mut self.previews {
-                    previews.fail(item);
+                    previews.fail(preview);
                 }
             }
             UiEffect::OpenPath(path) => msgs.extend(open(&self.opener, &path)),

@@ -43,6 +43,28 @@ pub enum ItemRef {
     Remote(EventId),
 }
 
+/// A timeline preview (design, "Several previews per item" in "Images in
+/// the timeline"): one of an item's images that the timeline shows under
+/// it. The tui adapter's wanted lists and cache, the core's queue, the
+/// fetches and their answers name each preview by it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PreviewRef {
+    pub item: ItemRef,
+    pub part: PreviewPart,
+}
+
+/// Which of an item's images a [`PreviewRef`] names.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PreviewPart {
+    /// An image message's or a sticker's own image.
+    Media,
+    /// The image of the item's link preview at `index` in
+    /// [`TimelineItem::link_previews`], `image` its `mxc://` URI
+    /// ([`LinkImage::url`]): an edit that changes the preview's image
+    /// changes the key, so the old image never shows for the new one.
+    Link { index: usize, image: String },
+}
+
 /// The send state of a local echo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendState {
@@ -178,6 +200,11 @@ pub struct TimelineItem {
     /// `Some` for the root of a thread. No item of the main timeline is a
     /// reply in a thread: the SDK leaves them out of it.
     pub thread_summary: Option<ThreadSummary>,
+    /// The link previews the message carries, in its order (design, "Link
+    /// previews" in "Matrix adapter"): empty for an item without them, for
+    /// every item that is no `m.room.message` event, and for every item
+    /// while `ui.timeline.link_previews` is `"off"`.
+    pub link_previews: Vec<LinkPreview>,
 }
 
 impl TimelineItem {
@@ -424,6 +451,7 @@ mod tests {
             edited: false,
             send_state: None,
             thread_summary: None,
+            link_previews: Vec::new(),
         }
     }
     /// Distinct entries, told apart by `n`.

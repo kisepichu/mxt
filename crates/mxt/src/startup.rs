@@ -248,10 +248,14 @@ async fn run_ui(
         download_dir,
         opener,
         timeline_images,
+        link_previews,
         warnings,
         ..
     } = config;
-    let receipts = settings.read_receipts;
+    let options = mxt_matrix::Options {
+        receipts: settings.read_receipts,
+        link_previews,
+    };
     let image_preview = settings.image_preview;
     let mut app = App::new(keymap, settings, user_id);
     // `main` has logged them; the status line counts them at once. The core
@@ -273,7 +277,7 @@ async fn run_ui(
     let (to_matrix, effects) = mpsc::unbounded_channel();
     let history_writer = Writer::spawn(history_file, to_core.clone());
     let mut matrix =
-        Matrix::start(client, sync, receipts, download_dir, home, to_core, effects).await;
+        Matrix::start(client, sync, options, download_dir, home, to_core, effects).await;
     mxt_tui::install_panic_hook();
     let mut tui = match Tui::new(opener, image_preview) {
         Ok(tui) => tui,

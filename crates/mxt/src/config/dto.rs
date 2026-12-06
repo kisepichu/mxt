@@ -67,6 +67,8 @@ pub struct Timeline {
     pub images: Option<Spanned<String>>,
     /// Any integer, so every value outside the range gets the same message.
     pub image_rows: Option<Spanned<i64>>,
+    /// One of [`LINK_PREVIEWS`].
+    pub link_previews: Option<Spanned<String>>,
 }
 
 // The values of the settings with fixed values. The settings are strings, so
@@ -102,6 +104,10 @@ pub const READ_RECEIPTS: &[(&str, settings::ReceiptKind)] = &[
 
 /// The values of `ui.timeline.images`: whether the timeline shows previews.
 pub const TIMELINE_IMAGES: &[(&str, bool)] = &[("off", false), ("on", true)];
+
+/// The values of `ui.timeline.link_previews`: whether the matrix adapter
+/// reads the link previews that messages carry.
+pub const LINK_PREVIEWS: &[(&str, bool)] = &[("on", true), ("off", false)];
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
