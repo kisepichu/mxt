@@ -65,10 +65,10 @@ followed by a row `> name: text` of the message it replies to, and
 reactions follow the message as `👍 2` (yours in bold). Images show as
 `[image: name 800x600]`, files as `[file: name 1.2 MiB]`, and also
 `[sticker: …]`, `(deleted)`, `(unable to decrypt)` (the key may still
-arrive) and `(unsupported: …)`. With `ui.timeline.images = "on"` (see
-[Configuration](configuration.md#uitimeline)), an image's or a sticker's
-preview follows its line, at most `ui.timeline.image_rows` rows tall (16
-by default).
+arrive) and `(unsupported: …)`. An image's or a sticker's preview follows
+its line, at most `ui.timeline.image_rows` rows tall (16 by default),
+unless `ui.timeline.images = "off"` (see
+[Configuration](configuration.md#uitimeline)).
 A message taller than the pane is cut with `[+N lines]`; `<CR>` shows it in
 full. On a thread root with replies `<CR>` opens the thread, and `<CR>` on
 the root there shows it in full. Date dividers and a `new messages` line,

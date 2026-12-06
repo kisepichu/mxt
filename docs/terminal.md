@@ -85,8 +85,8 @@ go out even while you look at another window.
 ## Images
 
 Images appear in the message view (`<CR>` on an image or a sticker; on a
-thread root with replies, in its thread) and, with
-`ui.timeline.images = "on"` (see
+thread root with replies, in its thread) and, unless
+`ui.timeline.images = "off"` (see
 [Configuration](configuration.md#uitimeline)), as previews under their
 line in the timeline ([below](#previews-in-the-timeline)). mxt draws them
 with [ratatui-image](https://github.com/benjajaja/ratatui-image) in sixel,
@@ -202,9 +202,10 @@ In the message view:
 
 ### Previews in the timeline
 
-With `ui.timeline.images = "on"`, image messages and stickers show a
-preview under their `[image: …]` or `[sticker: …]` line, at most
-`ui.timeline.image_rows` rows tall (16 by default):
+Unless `ui.timeline.images = "off"` (previews were off by default up to
+mxt 0.1.6), image messages and stickers show a preview under their
+`[image: …]` or `[sticker: …]` line, at most `ui.timeline.image_rows`
+rows tall (16 by default):
 
 - The protocol is the message view's, except where iTerm2 graphics or
   sixel would pass through tmux, which neither moves nor removes them when
@@ -212,6 +213,14 @@ preview under their `[image: …]` or `[sticker: …]` line, at most
   a tmux that does not store sixel, and with `"auto"` over SSH from a
   local tmux, previews are half blocks. The message view keeps the
   protocol.
+- In a terminal without sixel, kitty or iTerm2 graphics, such as inside
+  WSL without SSH or inside a tmux whose terminal draws neither sixel nor
+  kitty graphics, previews are half blocks: colored cells that make the
+  picture recognizable rather than readable; `<CR>` shows it larger. What
+  previews cost: mxt fetches the images on and near the screen (below),
+  keeps up to 64 MiB of previews in memory, and each preview takes up to
+  `image_rows` rows of the pane, so fewer messages fit.
+  `ui.timeline.images = "off"` turns them off.
 - mxt reserves a preview's rows from the image's size in the event before
   anything loads, so the timeline does not jump when the preview comes. An
   event without the image's size reserves `image_rows` rows.
