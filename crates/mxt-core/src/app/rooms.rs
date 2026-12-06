@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use super::{App, Focus, Motion, StatusKind};
+use super::{App, Confirm, Focus, Motion, StatusKind};
 use crate::action::NotifyMode;
 use crate::effect::{Effect, MatrixEffect};
 use crate::ids::{RoomId, Timestamp};
@@ -85,9 +85,13 @@ impl App {
 
     /// A cursor on the removed room moves to the room now at its index. A
     /// room removed above the open room shifts it without moving it, so the
-    /// cursor follows it (see `rooms_moved`).
+    /// cursor follows it (see `rooms_moved`). The removal of the room that
+    /// the latest `y` to `Leave …?` left (`leaving`) ends that note and,
+    /// after the open room's reset, says `Left <room>` with the removed
+    /// summary's name.
     pub(super) fn remove_room(&mut self, id: RoomId, effects: &mut Vec<Effect>) {
-        if let Some((index, _)) = self.rooms.remove(&id) {
+        let removed = self.rooms.remove(&id);
+        if let Some((index, _)) = removed {
             let last = self.rooms.len().checked_sub(1);
             self.rooms_moved(false, |row| match row.cmp(&index) {
                 Ordering::Less => Some(row),
@@ -95,12 +99,18 @@ impl App {
                 Ordering::Equal => last.map(|last| row.min(last)),
             });
         }
+        let left = removed
+            .filter(|_| self.leaving.take_if(|room| *room == id).is_some())
+            .map(|(_, summary)| summary.name);
         if self.open_room.as_ref() == Some(&id) {
             // Before the room stops being the open one, for its thread.
             self.reset_timeline(effects);
             self.open_room = None;
             self.cursor_on_unmoved_open_room = false;
             effects.push(Effect::Matrix(MatrixEffect::UnsubscribeTimeline(id)));
+        }
+        if let Some(name) = left {
+            self.set_status(StatusKind::Info, format!("Left {name}"));
         }
     }
 
@@ -180,9 +190,9 @@ impl App {
         self.focus = Focus::Timeline;
     }
 
-    /// The room that `room.mark_read`, `room.mute`, `room.unmute` and
-    /// `room.notify` act on: the room under the cursor when the room list
-    /// has focus, otherwise the open room.
+    /// The room that `room.mark_read`, `room.mute`, `room.unmute`,
+    /// `room.notify` and `room.leave` act on: the room under the cursor
+    /// when the room list has focus, otherwise the open room.
     fn target_room(&self) -> Option<&RoomSummary> {
         match self.focus {
             Focus::RoomList => self.room_cursor().map(|index| &self.rooms.rooms()[index]),
@@ -272,6 +282,34 @@ impl App {
     fn send_mode(&mut self, room: RoomId, mode: NotificationMode, effects: &mut Vec<Effect>) {
         self.rooms.set_mode(&room, mode);
         effects.push(Effect::Matrix(MatrixEffect::SetMode { room, mode }));
+    }
+
+    /// `room.leave` (design, the `:leave` paragraph in "Commands"): asks
+    /// `Leave <room>? (y/n)` about the target room, with its name as the
+    /// room list shows it; `y` runs [`App::leave`].
+    pub(super) fn ask_leave(&mut self) {
+        let Some(room) = self.target_room() else {
+            return self.set_status(StatusKind::Error, "No room");
+        };
+        self.confirm = Some(Confirm::Leave {
+            room: room.id.clone(),
+            name: room.name.to_string(),
+        });
+    }
+
+    /// `y` to `Leave <name>? (y/n)`: sends the leave and notes `room` as
+    /// the one being left, whose removal says `Left <name>` (see
+    /// `remove_room`). A room the room list no longer has, removed while
+    /// the question was shown, says `No room` and sends nothing: the SDK's
+    /// leave of a room already left sends no request and answers success,
+    /// so no removal would end the note.
+    pub(super) fn leave(&mut self, room: RoomId, name: String, effects: &mut Vec<Effect>) {
+        if self.rooms.get(&room).is_none() {
+            return self.set_status(StatusKind::Error, "No room");
+        }
+        self.set_status(StatusKind::Info, format!("Leaving {name}…"));
+        self.leaving = Some(room.clone());
+        effects.push(Effect::Matrix(MatrixEffect::Leave { room }));
     }
 }
 

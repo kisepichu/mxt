@@ -242,6 +242,12 @@ pub enum MatrixEffect {
     FindRoom {
         target: String,
     },
+    /// `:leave`: leave the room with the SDK's leave (design, "Leaving a
+    /// room" in "Matrix adapter"). Nothing answers a success: the room
+    /// list's `Msg::RoomRemoved` follows. A failure is `Msg::EffectFailed`.
+    Leave {
+        room: RoomId,
+    },
 }
 
 /// What the message view shows. A message's `reactions` are one line per
