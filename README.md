@@ -23,8 +23,8 @@ macOS.
   external editor.
 - Reactions; editing, deleting and resending your messages; muting rooms
   and choosing which rooms notify for every message (`:notify`);
-  attachments both ways; images in sixel, kitty, iTerm2 graphics or half
-  blocks.
+  attachments both ways; image previews in the timeline and larger in the
+  message view, in sixel, kitty or iTerm2 graphics or half blocks.
 
 Not included: desktop and typing notifications, SSO login, logout, several
 accounts in one process, and setting up cross-signing or recovery for an

@@ -79,7 +79,7 @@ fn minimal_file_uses_defaults() {
             network: NetworkPlacement::Inline,
         }
     );
-    assert_eq!(c.timeline_images, None);
+    assert_eq!(c.timeline_images, ImageRows::new(16));
     assert_eq!(c.download_dir, PathBuf::from("/home/alice/Downloads"));
     assert!(!c.opener.is_empty());
     assert_eq!(
@@ -101,7 +101,7 @@ timeoutlen = 1000
 room_list = { visible = true, sort = "recent", width = 30, network = "inline" }
 time_format = "%H:%M"
 image_preview = "auto"
-timeline = { images = "off", image_rows = 16 }
+timeline = { images = "on", image_rows = 16 }
 read_receipts = "public"
 
 [files]
@@ -263,25 +263,27 @@ fn the_room_list_width_is_from_12_to_80() {
 }
 
 #[test]
-fn timeline_images_are_off_by_default_and_on_with_their_rows() {
+fn timeline_images_are_on_by_default_with_their_rows() {
     let rows = |text: &str| ok(&format!("{MINIMAL}{text}")).timeline_images;
+    assert_eq!(rows(""), ImageRows::new(16));
+    assert_eq!(rows("[ui.timeline]\nimage_rows = 12\n"), ImageRows::new(12));
+    assert_eq!(rows("[ui.timeline]\nimages = \"off\"\n"), None);
+    assert_eq!(
+        rows("[ui.timeline]\nimages = \"off\"\nimage_rows = 12\n"),
+        None
+    );
     assert_eq!(
         rows("[ui]\ntimeline = { images = \"on\", image_rows = 12 }\n"),
         ImageRows::new(12)
     );
     assert_eq!(rows("[ui.timeline]\nimages = \"on\"\n"), ImageRows::new(16));
-    assert_eq!(
-        rows("[ui.timeline]\nimages = \"off\"\nimage_rows = 12\n"),
-        None
-    );
-    assert_eq!(rows("[ui.timeline]\nimage_rows = 12\n"), None);
 }
 
 #[test]
-fn an_unknown_timeline_images_value_is_ignored_and_previews_stay_off() {
+fn an_unknown_timeline_images_value_is_ignored_and_previews_stay_on() {
     let text = format!("{MINIMAL}[ui.timeline]\nimages = \"yes\"\nimage_rows = 12\n");
     let (c, warnings) = warned(&text);
-    assert_eq!(c.timeline_images, None);
+    assert_eq!(c.timeline_images, ImageRows::new(12));
     assert_eq!(
         warnings,
         expected(&[(
@@ -300,7 +302,7 @@ fn the_timeline_s_image_rows_are_an_integer_from_1_to_50() {
     }
     for rows in ["0", "51", "-8"] {
         // An error also while previews are off.
-        let text = format!("{MINIMAL}[ui.timeline]\nimage_rows = {rows}\n");
+        let text = format!("{MINIMAL}[ui.timeline]\nimage_rows = {rows}\nimages = \"off\"\n");
         assert_eq!(
             err_at(&text),
             (
@@ -311,7 +313,9 @@ fn the_timeline_s_image_rows_are_an_integer_from_1_to_50() {
             "{rows}"
         );
     }
-    let (line, column, message) = err_at(&format!("{MINIMAL}[ui.timeline]\nimage_rows = \"8\"\n"));
+    let (line, column, message) = err_at(&format!(
+        "{MINIMAL}[ui.timeline]\nimage_rows = \"8\"\nimages = \"off\"\n"
+    ));
     assert_eq!((line, column), (4, 14));
     assert!(
         message.starts_with("ui.timeline.image_rows: invalid type"),

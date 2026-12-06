@@ -14,6 +14,16 @@ marked **Breaking:**.
   `matrix:roomid/…`, `matrix:u/alice:example.org`), with their `via`
   servers, as it takes matrix.to links.
 
+### Changed
+
+- Image messages and stickers show a preview in the timeline by default:
+  `[ui.timeline] images` is `"on"` (it was `"off"`). mxt fetches the images
+  on and near the screen (a thumbnail when there is one, at most 10 MiB
+  each) and keeps up to 64 MiB of previews in memory; in a terminal
+  without sixel, kitty or iTerm2 graphics, and inside WSL without SSH,
+  previews are half blocks. `images = "off"` brings back the image's line
+  alone.
+
 ## [0.1.7] - 2026-12-06
 
 ### Changed
