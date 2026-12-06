@@ -12,7 +12,7 @@ use crate::msg::{EditorMode, EventPlace, Pane};
 use crate::settings::ImagePreview;
 use crate::timeline::{
     ItemRef, MediaBytes, MessageContent, OwnEvent, SendState, TimelineDiff, TimelineEntry,
-    TimelineItem, apply_diff,
+    TimelineItem, apply_diff, one_line,
 };
 
 /// Back pagination starts when the cursor has at most this many older items
@@ -849,8 +849,7 @@ fn reaction_lines(item: &TimelineItem, me: &UserId) -> Vec<String> {
     item.shown_reactions()
         .iter()
         .map(|group| {
-            let mut line = String::new();
-            push_on_one_line(&mut line, &group.key);
+            let mut line = one_line(&group.key).into_owned();
             for (n, sender) in group.senders.iter().enumerate() {
                 line.push_str(if n == 0 { " " } else { ", " });
                 let name = if sender.user == *me {
@@ -858,24 +857,11 @@ fn reaction_lines(item: &TimelineItem, me: &UserId) -> Vec<String> {
                 } else {
                     sender.name.as_deref().unwrap_or(sender.user.as_str())
                 };
-                push_on_one_line(&mut line, name);
+                line.push_str(&one_line(name));
             }
             line
         })
         .collect()
-}
-
-/// Appends `text` to `line` with each control character (`\n`, `\r`, `\t`
-/// and the rest) and each U+2028 and U+2029 as a space.
-fn push_on_one_line(line: &mut String, text: &str) {
-    let flat = |c: char| {
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-            ' '
-        } else {
-            c
-        }
-    };
-    line.extend(text.chars().map(flat));
 }
 
 fn as_item(entry: &TimelineEntry) -> Option<&TimelineItem> {
