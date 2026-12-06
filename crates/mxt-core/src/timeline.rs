@@ -1,6 +1,7 @@
 //! The open room's timeline as plain data: entries, their items and content,
 //! and the diffs the matrix adapter forwards from the SDK.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -187,6 +188,106 @@ impl TimelineItem {
     pub fn shown_reactions(&self) -> &[ReactionGroup] {
         &self.reactions
     }
+}
+
+/// A link preview that a message carries, as the sender's client or bridge
+/// put it in the event (design, "Link previews" in "Matrix adapter"): mxt
+/// never fetches a linked page and never asks the homeserver for a preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkPreview {
+    /// The URL in the message that the preview is for (its matched URL).
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub image: Option<LinkImage>,
+}
+
+/// A link preview's image in the homeserver's media repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkImage {
+    /// The image's `mxc://` URI.
+    pub url: String,
+    /// The image's width and height, when the preview gives both.
+    pub dimensions: Option<(u32, u32)>,
+}
+
+impl LinkPreview {
+    /// The host of [`LinkPreview::url`] as written (design, "Link previews"
+    /// in "Timeline"): after an `http://` or `https://` scheme in any case,
+    /// the text up to the first `/`, `\`, `?` or `#`, after its last `@`,
+    /// without a `:port`, so `https://user@www.example.org:8443/a` gives
+    /// `www.example.org`. A `\` ends the host as browsers end it for these
+    /// two schemes: `https://evil.example\@good.example/` gives
+    /// `evil.example`, the host a browser opens. A host in brackets (an IPv6
+    /// address) keeps them and loses only a port after them. An empty host,
+    /// a `[` without its `]`, or a URL of another scheme or without one,
+    /// gives the whole URL.
+    pub fn host(&self) -> &str {
+        let url = self.url.as_str();
+        let Some(rest) = ["http://", "https://"].into_iter().find_map(|scheme| {
+            url.get(..scheme.len())
+                .filter(|start| start.eq_ignore_ascii_case(scheme))
+                .map(|_| &url[scheme.len()..])
+        }) else {
+            return url;
+        };
+        let authority = rest
+            .find(['/', '\\', '?', '#'])
+            .map_or(rest, |end| &rest[..end]);
+        let host_port = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host_port)| host_port);
+        let host = if host_port.starts_with('[') {
+            host_port.find(']').map_or("", |end| &host_port[..=end])
+        } else {
+            host_port
+                .find(':')
+                .map_or(host_port, |port| &host_port[..port])
+        };
+        if host.is_empty() { url } else { host }
+    }
+
+    /// The preview's text in the message view (design, "Link previews in
+    /// the message view"): its title, its description and its URL, one per
+    /// line, a missing title or description left out, without a trailing
+    /// line break. The title and the URL go through [`one_line`]; the
+    /// description keeps its `\n`s and has each other control character
+    /// and each U+2028 and U+2029 as a space.
+    pub fn view_text(&self) -> String {
+        let mut text = String::new();
+        if let Some(title) = &self.title {
+            text.extend(spaced(title, breaks_one_line));
+            text.push('\n');
+        }
+        if let Some(description) = &self.description {
+            text.extend(spaced(description, |c| c != '\n' && breaks_one_line(c)));
+            text.push('\n');
+        }
+        text.extend(spaced(&self.url, breaks_one_line));
+        text
+    }
+}
+
+/// `text` on one line: each control character (`\n`, `\r`, `\t` and the
+/// rest) and each U+2028 and U+2029 written as a space, borrowed when it
+/// has none. For text that must not split its line, such as the names in
+/// the message view's reaction lines and a link preview's title.
+pub fn one_line(text: &str) -> Cow<'_, str> {
+    if text.contains(breaks_one_line) {
+        Cow::Owned(spaced(text, breaks_one_line).collect())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Whether [`one_line`] writes `c` as a space.
+fn breaks_one_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// The characters of `text`, each one that `space` picks as a space.
+fn spaced(text: &str, space: impl Fn(char) -> bool) -> impl Iterator<Item = char> {
+    text.chars().map(move |c| if space(c) { ' ' } else { c })
 }
 
 /// One entry of the timeline, in the SDK's order (oldest first).
@@ -447,5 +548,87 @@ mod tests {
         let bytes = MediaBytes::from(b"secret".to_vec());
         assert_eq!(format!("{bytes:?}"), "MediaBytes(6 bytes)");
         assert_eq!(bytes.as_bytes(), b"secret");
+    }
+
+    fn preview(url: &str) -> LinkPreview {
+        LinkPreview {
+            url: url.into(),
+            title: None,
+            description: None,
+            image: None,
+        }
+    }
+
+    #[test]
+    fn a_link_previews_host() {
+        let cases = [
+            ("https://user@www.example.org:8443/a?b#c", "www.example.org"),
+            ("HTTP://Example.org", "Example.org"),
+            ("https://example.org?x", "example.org"),
+            ("https://example.org#x", "example.org"),
+            // A browser ends the host at the `\` and opens `evil.example`.
+            ("https://evil.example\\@good.example/", "evil.example"),
+            ("https://[2001:db8::1]:8443/", "[2001:db8::1]"),
+        ];
+        for (url, host) in cases {
+            assert_eq!(preview(url).host(), host, "{url}");
+        }
+        for url in [
+            "https:///a",
+            "https://[2001:db8::1/",
+            "mailto:a@example.org",
+            "example.org",
+        ] {
+            assert_eq!(preview(url).host(), url, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_link_previews_view_text() {
+        let full = LinkPreview {
+            title: Some("Title".into()),
+            description: Some("Description".into()),
+            ..preview("https://example.org/a")
+        };
+        assert_eq!(
+            full.view_text(),
+            "Title\nDescription\nhttps://example.org/a"
+        );
+        let untitled = LinkPreview {
+            title: None,
+            ..full.clone()
+        };
+        assert_eq!(untitled.view_text(), "Description\nhttps://example.org/a");
+        let undescribed = LinkPreview {
+            description: None,
+            ..full
+        };
+        assert_eq!(undescribed.view_text(), "Title\nhttps://example.org/a");
+        assert_eq!(
+            preview("https://example.org/a").view_text(),
+            "https://example.org/a"
+        );
+    }
+
+    #[test]
+    fn a_link_previews_view_text_keeps_line_breaks_only_in_the_description() {
+        let messy = LinkPreview {
+            title: Some("A\tlong\u{2028}title".into()),
+            description: Some("one\ntwo\rthree\u{2029}four".into()),
+            ..preview("https://example.org/a")
+        };
+        assert_eq!(
+            messy.view_text(),
+            "A long title\none\ntwo three four\nhttps://example.org/a"
+        );
+    }
+
+    #[test]
+    fn one_line_borrows_plain_text_and_spaces_line_breaks() {
+        assert!(matches!(
+            one_line("plain text"),
+            Cow::Borrowed("plain text")
+        ));
+        assert_eq!(one_line("a\nb\r\tc\u{2028}d\u{2029}e"), "a b  c d e");
     }
 }
