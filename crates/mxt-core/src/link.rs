@@ -6,12 +6,25 @@
 //! The Matrix rules follow ruma's parsers, which the adapter runs on the
 //! same link (`MatrixToUri::parse` and `MatrixUri::parse`, with
 //! `MatrixId::parse_with_sigil` and `parse_with_type`, ruma-common 0.20.2
-//! `identifiers/matrix_uri.rs`), so that what the core takes for a Matrix
-//! link the adapter reads the same. The core checks identifiers by their
-//! sigils and a `:` where `:join` asks for one, and `via` servers for being
-//! non-empty, not as ruma validates them: a link the core reads and ruma
-//! does not fails in the adapter, and one ruma would read and the core does
-//! not goes to `files.opener` (design, "Risks").
+//! `identifiers/matrix_uri.rs`), so that the core never reads a link as
+//! naming other identifiers than ruma does. `MatrixUri::parse` first hands
+//! the link to the url crate, which removes tabs and newlines anywhere,
+//! trims spaces and control characters at both ends and resolves `.` and
+//! `..` segments in `matrix:/…`. The core does not mirror that: it refuses
+//! ASCII whitespace and control characters in decoded identifiers, and `.`
+//! and `..` as `matrix:` identifiers, so it reads no Matrix link whose
+//! identifiers the url crate would change. The core checks identifiers by
+//! their sigils and a `:` where `:join` asks for one, and `via` servers for
+//! being non-empty, not as ruma validates them: a link the core reads and
+//! ruma does not fails in the adapter, and one ruma would read and the core
+//! does not goes to `files.opener` (design, "Risks").
+//!
+//! Every link the core reads as a Matrix link must also be one ruma parses
+//! without panicking, because `FindRoom` hands the URL to ruma in the
+//! adapter: ruma-common 0.20.2 `MatrixId::parse_with_sigil` indexes the
+//! first byte of each side of the `/`, so an empty side panics it, as in
+//! `https://matrix.to/#///!room:example.org`. That is why exactly one `/`
+//! is dropped at each end and empty segments are refused.
 
 pub mod discord;
 
@@ -162,7 +175,8 @@ fn trim_slashes(path: &str) -> &str {
 }
 
 /// The identifier of a `matrix:` pair, decoded, with the sigil its type
-/// stands for.
+/// stands for; not `.` or `..`, which the url crate resolves as dot
+/// segments before ruma reads the path.
 fn typed(kind: &str, id: &str) -> Option<String> {
     let sigil = match kind {
         "u" | "user" => '@',
@@ -172,6 +186,9 @@ fn typed(kind: &str, id: &str) -> Option<String> {
         _ => return None,
     };
     let mut id = decode(id)?;
+    if matches!(id.as_str(), "." | "..") {
+        return None;
+    }
     id.insert(0, sigil);
     Some(id)
 }
@@ -222,13 +239,14 @@ fn event_id(id: String) -> Option<EventId> {
         .then(|| EventId::new(id))
 }
 
-/// A path segment, decoded on its own (so an encoded `/` stays in it), and
-/// not empty.
+/// A path segment, decoded on its own (so an encoded `/` stays in it), not
+/// empty and without ASCII whitespace or control characters.
 fn decode(segment: &str) -> Option<String> {
     if segment.is_empty() {
         return None;
     }
     percent_decode(segment)
+        .filter(|id| !id.contains(|c: char| c.is_ascii_whitespace() || c.is_control()))
 }
 
 /// `%` and two hex digits to a byte, anything else as is; `None` for a
@@ -380,6 +398,9 @@ mod tests {
             "http://matrix.to/#/!room:example.org",
             "https://matrix.to/!room:example.org",
             "https://matrix.to/#/",
+            // ruma-common 0.20.2 panics on an empty side of the `/`.
+            "https://matrix.to/#///!room:example.org",
+            "https://matrix.to/#/!room:example.org//?via=example.org",
         ] {
             assert_eq!(Link::parse(url), Link::Other, "{url}");
         }
@@ -470,6 +491,42 @@ mod tests {
             "matrixx:r/mxt:example.org",
         ] {
             assert_eq!(Link::parse(url), Link::Other, "{url}");
+        }
+    }
+
+    #[test]
+    fn matrix_uri_does_not_read_dot_segments_as_identifiers() {
+        for url in [
+            "matrix:/e/../roomid/x:y",
+            "matrix:/roomid/x:y/e/..",
+            "matrix:/roomid/x:y/e/.",
+            "matrix:/roomid/x:y/e/%2e%2E",
+            "matrix:/roomid/x:y/e/.%2e",
+            "matrix:roomid/x:y/e/..",
+            "matrix:roomid/%2E",
+        ] {
+            assert_eq!(Link::parse(url), Link::Other, "{url}");
+        }
+    }
+
+    #[test]
+    fn identifiers_with_ascii_whitespace_or_control_characters_are_not_read() {
+        for url in [
+            "matrix:roomid/room:example.org/e/ev\tent",
+            "matrix:roomid/room:example.org/e/ev%09ent",
+            "matrix:r/mxt:example.org ",
+            "matrix:r/mxt:exa\nmple.org",
+            "matrix:u/alice%20:example.org",
+            "matrix:roomid/room:example.org%0D",
+            "matrix:roomid/room%00:example.org",
+            "matrix:roomid/room%7F:example.org",
+            "https://matrix.to/#/!room:example.org ",
+            "https://matrix.to/#/!room:example.org/$ev%09ent",
+            "https://matrix.to/#/@alice%20:example.org",
+            "https://matrix.to/#/!room%0A:example.org",
+            "https://matrix.to/#/!room:example.org/$event%C2%85",
+        ] {
+            assert_eq!(Link::parse(url), Link::Other, "{url:?}");
         }
     }
 

@@ -55,6 +55,7 @@ pub struct DiscordMessage {
     pub guild: Option<String>,
     /// The channel's ID as written.
     pub channel: String,
+    /// The message's ID, a snowflake whose time is [`time`](Self::time).
     pub message: u64,
 }
 
@@ -69,7 +70,7 @@ impl DiscordMessage {
         if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")) {
             return None;
         }
-        let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+        let rest = rest.find(['?', '#']).map_or(rest, |end| &rest[..end]);
         let (host, path) = rest.split_once('/')?;
         if !HOSTS.iter().any(|known| host.eq_ignore_ascii_case(known)) {
             return None;
