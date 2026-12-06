@@ -926,9 +926,7 @@ fn link_preview_rows<'a>(preview: &'a LinkPreview, width: usize) -> Vec<Line<'a>
         rows.push(row(vec![fit_end(one_line(title), LINK_TITLE, width)]));
     }
     if let Some(description) = &preview.description {
-        let mut wrapped = wrap(vec![(one_line(description), DIM)], width.max(1));
-        let more = wrapped.len() > DESCRIPTION_ROWS;
-        wrapped.truncate(DESCRIPTION_ROWS);
+        let (mut wrapped, more) = description_rows(description, width);
         if more && let Some(last) = wrapped.last_mut() {
             let text: String = last.iter().map(|(text, _)| text.as_ref()).collect();
             let (spans, _) = fit(&[(&text, DIM), (ELLIPSIS, DIM)], width);
@@ -944,6 +942,53 @@ fn link_preview_rows<'a>(preview: &'a LinkPreview, width: usize) -> Vec<Line<'a>
     }
     rows.push(row(vec![fit_start(one_line(preview.host()), DIM, width)]));
     rows
+}
+
+/// A link preview's description wrapped to rows of `width` columns, at
+/// most `DESCRIPTION_ROWS` of them, and whether more remains. Only a prefix
+/// is wrapped, so that a long description costs no more than a short one:
+/// `DESCRIPTION_ROWS + 1` rows' worth of columns of its text that is not a
+/// space, which tells whether more remains (the spaces at a break are
+/// dropped however many there are). When that prefix is not the whole
+/// text and gives no more rows than that, as with clusters wider than a
+/// row, a prefix twice as long is wrapped, so that the rows are always
+/// those of the whole description.
+fn description_rows(description: &str, width: usize) -> (Vec<Vec<Piece<'_>>>, bool) {
+    let width = width.max(1);
+    let text = one_line(description);
+    let mut columns = (DESCRIPTION_ROWS + 1) * width;
+    loop {
+        let end = prefix_end(&text, columns);
+        let prefix = match &text {
+            Cow::Borrowed(text) => Cow::Borrowed(&text[..end]),
+            Cow::Owned(text) => Cow::Owned(text[..end].to_owned()),
+        };
+        let mut rows = wrap(vec![(prefix, DIM)], width);
+        let more = rows.len() > DESCRIPTION_ROWS;
+        if more || end == text.len() {
+            rows.truncate(DESCRIPTION_ROWS);
+            return (rows, more);
+        }
+        columns *= 2;
+    }
+}
+
+/// Where the first grapheme cluster of `text` that is not a space and
+/// would bring the columns of those before it past `columns` starts, or
+/// the end of `text`. A cluster boundary of `text`, so that the clusters
+/// of the prefix before it are `text`'s.
+fn prefix_end(text: &str, columns: usize) -> usize {
+    let mut used = 0;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        if grapheme.chars().all(char::is_whitespace) {
+            continue;
+        }
+        used += grapheme_width(grapheme);
+        if used > columns {
+            return at;
+        }
+    }
+    text.len()
 }
 
 /// `text` on one row of `width` columns, cut with `…` at its end as
@@ -2081,7 +2126,7 @@ mod tests {
 
     /// The rows' text, and where the previews go: each one's first row and
     /// size.
-    fn with_preview(rows: Rows) -> (Vec<String>, Vec<(usize, Size)>) {
+    fn with_previews(rows: Rows) -> (Vec<String>, Vec<(usize, Size)>) {
         let lines = rows.lines.iter().map(ToString::to_string).collect();
         let previews = rows
             .previews
@@ -2123,23 +2168,23 @@ mod tests {
         };
         let line = "[image: photo.jpg 4000x3000]";
         // 8 rows and 22 columns of 10 by 20 pixels hold 213 by 160 pixels.
-        let (rows, preview) = with_preview(render.rows(0));
+        let (rows, preview) = with_previews(render.rows(0));
         assert_eq!(rows.len(), 10);
         assert_eq!(rows[1], line);
         assert!(rows[2..].iter().all(String::is_empty), "{rows:?}");
         assert_eq!(preview, [(2, Size::new(22, 8))]);
         // A failed preview leaves the line alone.
-        let (rows, preview) = with_preview(render.rows(1));
+        let (rows, preview) = with_previews(render.rows(1));
         assert_eq!((rows.len(), preview), (2, vec![]));
         // A local echo reserves the rows too.
-        let (rows, preview) = with_preview(render.rows(2));
+        let (rows, preview) = with_previews(render.rows(2));
         assert_eq!((rows.len(), preview), (10, vec![(2, Size::new(22, 8))]));
         // On a pane of 6 rows the item with its preview would not fit.
         let short = Render {
             height: 6,
             ..render
         };
-        let (rows, preview) = with_preview(short.rows(0));
+        let (rows, preview) = with_previews(short.rows(0));
         assert_eq!(
             (rows, preview),
             (vec!["00:00 alice".to_owned(), line.to_owned()], vec![])
@@ -2165,7 +2210,7 @@ mod tests {
         };
         // 512 by 512 pixels fit 8 rows of 20 pixels as 160 by 160: 16
         // columns.
-        let (rows, preview) = with_preview(render.rows(0));
+        let (rows, preview) = with_previews(render.rows(0));
         assert_eq!(rows.len(), 10);
         assert_eq!(rows[1], "[sticker: a happy cat]");
         assert_eq!(preview, [(2, Size::new(16, 8))]);
@@ -2263,6 +2308,30 @@ mod tests {
     }
 
     #[test]
+    fn a_very_long_description_still_takes_two_rows_ending_with_an_ellipsis() {
+        let description = "abcdefghij ".repeat(6000);
+        let preview = link("https://www.example.org/a", None, Some(&description), None);
+        assert_eq!(
+            texts(&link_preview_rows(&preview, WIDTH)),
+            ["▏ abcdefghij", "▏ abcdefghij…", "▏ www.example.org"]
+        );
+        // Only a prefix is wrapped, yet the rows are always those of the
+        // whole description: after a run of spaces at a break, which is
+        // dropped however long it is, and with clusters wider than a row,
+        // for which the first prefix is too short.
+        for (description, width) in [
+            (description, 18),
+            (format!("a{}b", " ".repeat(10_000)), 18),
+            ("日本語".repeat(1000), 1),
+        ] {
+            let whole = wrap(vec![(one_line(&description), DIM)], width);
+            let (rows, more) = description_rows(&description, width);
+            assert_eq!(more, whole.len() > DESCRIPTION_ROWS, "{width}");
+            assert_eq!(rows, whole[..whole.len().min(DESCRIPTION_ROWS)], "{width}");
+        }
+    }
+
+    #[test]
     fn a_host_too_long_for_its_row_keeps_its_end() {
         // 13 columns after `▏ `.
         let preview = link("https://login.bank.example.evil.example/", None, None, None);
@@ -2273,10 +2342,8 @@ mod tests {
         // A wide character that would straddle the cut is left out.
         let cut = fit_start(Cow::Borrowed("ab日本"), DIM, 4);
         assert_eq!(cut.content, "…本");
-        assert!(matches!(
-            fit_start(Cow::Borrowed("ab日本"), DIM, 6).content,
-            Cow::Borrowed("ab日本")
-        ));
+        // Text that fits stays whole.
+        assert_eq!(fit_start(Cow::Borrowed("ab日本"), DIM, 6).content, "ab日本");
     }
 
     #[test]
@@ -2296,7 +2363,15 @@ mod tests {
                 Some(OTHER_IMAGE),
             ),
         ];
-        let entries = [with_links(photo(id.clone()), links)];
+        let mut entry = with_links(photo(id.clone()), links);
+        if let TimelineEntry::Item(item) = &mut entry {
+            item.reactions = vec![group("👍", &["@bob:example.org"], false)];
+            item.thread_summary = Some(ThreadSummary {
+                replies: NonZeroU32::new(3).unwrap(),
+                latest: None,
+            });
+        }
+        let entries = [entry];
         let previews = tmux_previews(8);
         let zone = TimeZone::UTC;
         let render = Render {
@@ -2304,11 +2379,13 @@ mod tests {
             previews: Some(previews.layout()),
             ..render(&entries, 40, &zone)
         };
-        // Each image is 4000 by 3000 pixels: 22 columns and 8 rows.
-        let (rows, slots) = with_preview(render.rows(0));
+        // Each image is 4000 by 3000 pixels: 22 columns and 8 rows. The
+        // reactions' chips follow the last image's rows, and the thread's
+        // row comes last.
+        let (rows, slots) = with_previews(render.rows(0));
         let size = Size::new(22, 8);
         assert_eq!(slots, [(2, size), (12, size), (22, size)]);
-        assert_eq!(rows.len(), 30);
+        assert_eq!(rows.len(), 32);
         let text: Vec<(usize, &str)> = rows
             .iter()
             .enumerate()
@@ -2324,6 +2401,8 @@ mod tests {
                 (11, "▏ www.example.org"),
                 (20, "▏ Second"),
                 (21, "▏ www.example.org"),
+                (30, "👍 1"),
+                (31, "💬 3"),
             ]
         );
         let targets: Vec<PreviewKey> = render.targets(0).map(|(key, _)| key).collect();
@@ -2337,12 +2416,13 @@ mod tests {
         );
 
         // On a pane of 12 rows the item with its previews would not fit: it
-        // keeps its text and its previews' rows, and has no target.
+        // keeps its text, its previews' rows, the chips and the thread's
+        // row, and has no target.
         let short = Render {
             height: 12,
             ..render
         };
-        let (rows, slots) = with_preview(short.rows(0));
+        let (rows, slots) = with_previews(short.rows(0));
         assert_eq!(
             rows,
             [
@@ -2352,10 +2432,25 @@ mod tests {
                 "▏ www.example.org",
                 "▏ Second",
                 "▏ www.example.org",
+                "👍 1",
+                "💬 3",
             ]
         );
         assert!(slots.is_empty());
         assert_eq!(short.targets(0).count(), 0);
+        // On a pane of 6 rows it is cut too, the thread's row still last.
+        let shorter = Render { height: 6, ..short };
+        assert_eq!(
+            with_previews(shorter.rows(0)).0,
+            [
+                "00:00 alice",
+                "[image: photo.jpg 4000x3000]",
+                "▏ First",
+                "▏ www.example.org",
+                "[+3 lines]",
+                "💬 3",
+            ]
+        );
     }
 
     #[test]
@@ -2391,7 +2486,7 @@ mod tests {
             "▏ Shown",
             "▏ c.example",
         ];
-        let (lines, slots) = with_preview(render.rows(0));
+        let (lines, slots) = with_previews(render.rows(0));
         assert_eq!(lines[..8], rows);
         assert_eq!(lines.len(), 16);
         assert_eq!(slots, [(8, Size::new(22, 8))]);
@@ -2404,7 +2499,7 @@ mod tests {
             ..render
         };
         assert_eq!(
-            with_preview(off.rows(0)),
+            with_previews(off.rows(0)),
             (rows.map(str::to_owned).to_vec(), vec![])
         );
     }
