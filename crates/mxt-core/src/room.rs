@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::ids::{RoomId, Timestamp};
+use crate::ids::{RoomId, Timestamp, UserId};
 
 /// Between the network name and the room name in a displayed name.
 const SEPARATOR: &str = " / ";
@@ -108,6 +108,23 @@ pub struct RoomSummary {
     /// each distinct one once, for `message.open`'s Discord message links;
     /// empty without a bridge.
     pub bridged: Vec<BridgedChannel>,
+    /// The other person of a direct message who was invited and has not
+    /// joined (see [`Invitee`]); `None` for every other room. Opening the
+    /// room says it.
+    pub invitee: Option<Invitee>,
+}
+
+/// The other person of a direct message, the room's one `m.direct` target,
+/// whom the store has as invited and who has not joined (design, "Direct
+/// messages the other person never joined"), such as the bot of a bridge
+/// that was set up again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invitee {
+    pub user: UserId,
+    /// The local date of the invite (`%Y-%m-%d`), which the matrix adapter
+    /// formats, since the core formats no local time; `None` without the
+    /// invite's time.
+    pub invited: Option<String>,
 }
 
 /// A pending invite, for `:join`'s completion (design, "Joining rooms and

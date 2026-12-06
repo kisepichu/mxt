@@ -533,6 +533,23 @@ fn a_written_out_user_link_opens_the_direct_message_path() {
 }
 
 #[test]
+fn a_user_link_to_a_direct_message_the_person_never_joined_says_so() {
+    let url = "https://matrix.to/#/@bot:example.org";
+    let mut app = on(vec![text(&format!("ask {url}"))]);
+    app.update(Msg::RoomUpserted(invited_bot(
+        room(B, 20, 0),
+        Some("2026-03-01"),
+    )));
+    assert_eq!(gx(&mut app), vec![find(url)]);
+    assert_eq!(
+        app.update(joined(url, B, JoinedHow::Already)),
+        vec![unsubscribe(C), subscribe(B)]
+    );
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+}
+
+#[test]
 fn a_discord_link_opens_the_room_that_bridges_its_channel() {
     // The guild as network, the bridgev2 rewrite's `*<guild>`, or none.
     for network in [Some(GUILD), Some("*81384788765712384"), None] {

@@ -16,6 +16,17 @@ marked **Breaking:**.
   stays. A bridge may remove a room you leave. A room you left can be
   joined again with `:join` if it is public, or once you are invited
   again; a room nobody is left in may not be joinable at all.
+- Opening a direct message whose other person was invited and has not
+  joined, from the room list, with `:join @name:server`, a link or any
+  other way, says `<user> has not joined this room (invited <date>)`,
+  such as an old room with the bot of a bridge that was set up again;
+  `:leave` it and `:join @name:server` again to create a new one.
+
+### Changed
+
+- `:join @name:server` opens a direct message the person joined before
+  one they were only invited to, even when the latter was active more
+  recently.
 
 ## [0.1.8] - 2026-12-06
 

@@ -636,7 +636,8 @@ order, and opens the first room it finds (the most recently active one
 when a step finds several):
 
 1. a room in your direct messages (`m.direct`) that they have not left,
-   or one this run of mxt created with them;
+   or one this run of mxt created with them; one they have joined comes
+   before one they were only invited to (see below);
 2. a room only you and they have joined; with bridge state only when they
    are the bridge's bot, the room has no name and the bridge declares it
    no room type or a `dm`, which finds a bridge bot's room;
@@ -651,6 +652,17 @@ question would appear means no question: the status line says `No direct
 message found; :join again to create one`. Opening an existing direct
 message and joining a room by its alias, ID or link with `:join` never
 ask; `gx` on a link asks before it joins (see [Links](#links)).
+
+When a direct message opens, from the room list, with `:join` or in any
+other way, and the other person was invited to it and has not joined, the
+status line says `<user> has not joined this room (invited <date>)`. That
+can be an old room with a bridge's bot from before the bridge was set up
+again. To get a new direct message instead, `:leave` the room and run
+`:join @name:server` again, which then asks `Create a direct message with
+<user>? (y/n)` when it finds no other room. mxt knows this only from the
+invite in what it has stored of the room: members load lazily, so a room
+whose invite it never received, such as one with a long history, opens
+without the note.
 
 ## The editors
 

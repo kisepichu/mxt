@@ -197,6 +197,23 @@ fn gg_g_searches_and_gd_record_jumps_and_line_moves_do_not() {
 }
 
 #[test]
+fn a_jump_inside_a_direct_message_the_person_never_joined_does_not_repeat_its_note() {
+    let mut app = app();
+    app.update(Msg::RoomUpserted(invited_bot(
+        room(C, 30, 0),
+        Some("2026-03-01"),
+    )));
+    keys(&mut app, "<CR>");
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    load(&mut app, C, msgs(1..=5));
+    // From 5 to 1, and back.
+    keys(&mut app, "gg");
+    keys(&mut app, "<C-o>");
+    assert_eq!(cursor_body(&app), body(5));
+    assert_eq!(status(&app), None);
+}
+
+#[test]
 fn a_jump_after_going_back_drops_the_newer_entries() {
     let mut app = opened_with(10);
     // Entries from 10, 1 and 10; the cursor on 1.

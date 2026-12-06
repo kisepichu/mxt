@@ -9,6 +9,7 @@ use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
 use matrix_sdk::{
     Client, Room, RoomState,
+    room::RoomMember,
     ruma::{
         MatrixToUri, MatrixUri, OwnedRoomId, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId,
         RoomId, RoomOrAliasId, UserId,
@@ -436,7 +437,11 @@ async fn lookup(
 
     // 1. Direct messages: the rooms this session created for the user and
     //    the joined rooms whose `m.direct` targets are exactly the user,
-    //    unless the store has the user as left or banned there.
+    //    unless the store has the user as left or banned there. A room
+    //    where the store has them as joined, or has no member event of
+    //    theirs, comes before one they were only invited to, which may be
+    //    an old room they never joined; the latest activity decides within
+    //    each.
     let mut direct: Vec<Room> = created
         .get(user)
         .and_then(|room| client.get_room(room))
@@ -450,11 +455,17 @@ async fn lookup(
     }
     let mut still_there = Vec::new();
     for room in direct {
-        if !has_left(&room, user).await? {
-            still_there.push(room);
+        match step_one(room.get_member_no_sync(user).await?.as_ref()) {
+            StepOne::Left => {}
+            StepOne::Stays => still_there.push((true, room)),
+            StepOne::Invited => still_there.push((false, room)),
         }
     }
-    if let Some(found) = found(latest(still_there), 1) {
+    let first = still_there
+        .into_iter()
+        .max_by_key(|(not_invited, room)| (*not_invited, room.latest_event_timestamp()))
+        .map(|(_, room)| room);
+    if let Some(found) = found(first, 1) {
         return Ok(Some(found));
     }
 
@@ -512,16 +523,25 @@ fn latest(rooms: Vec<Room>) -> Option<Room> {
         .max_by_key(|room| room.latest_event_timestamp())
 }
 
-/// Whether the store has `user`'s membership in `room` as left or banned;
-/// a room without their member event stays.
-async fn has_left(room: &Room, user: &UserId) -> Result<bool, Error> {
-    let member = room.get_member_no_sync(user).await?;
-    Ok(member.is_some_and(|member| {
-        matches!(
-            member.membership(),
-            MembershipState::Leave | MembershipState::Ban
-        )
-    }))
+/// What step 1 makes of the store's member event of the person in a direct
+/// message.
+enum StepOne {
+    /// Left or banned: the room is passed over.
+    Left,
+    /// Joined, or no member event (members are lazy-loaded): the room
+    /// stays.
+    Stays,
+    /// Invited and not joined: the room stays, after those that stay
+    /// otherwise.
+    Invited,
+}
+
+fn step_one(member: Option<&RoomMember>) -> StepOne {
+    match member.map(|member| member.membership()) {
+        Some(MembershipState::Leave | MembershipState::Ban) => StepOne::Left,
+        Some(MembershipState::Invite) => StepOne::Invited,
+        _ => StepOne::Stays,
+    }
 }
 
 /// A bridged room counts in step 2 only as the bridge bot's own room: the

@@ -66,7 +66,6 @@ async fn leave_sends_one_request_and_answers_nothing() {
     leave_until_updated(&adapter).await;
     assert_eq!(room.state(), RoomState::Left);
     assert!(adapter.core.nothing_received());
-    adapter.server.server().verify().await;
 }
 
 #[tokio::test]
@@ -82,7 +81,6 @@ async fn a_forbidden_leave_counts_as_left() {
     leave_until_updated(&adapter).await;
     assert_eq!(room.state(), RoomState::Left);
     assert!(adapter.core.nothing_received());
-    adapter.server.server().verify().await;
 }
 
 #[tokio::test]

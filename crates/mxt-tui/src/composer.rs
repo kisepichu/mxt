@@ -892,6 +892,7 @@ mod tests {
                 latest_activity: Some(Timestamp::from_millis(at)),
                 last_read: None,
                 bridged: Vec::new(),
+                invitee: None,
             }));
         }
         let mut composers = Composers::new(SharedRegister::default());
