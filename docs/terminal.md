@@ -208,8 +208,9 @@ mxt 0.1.7), image messages and stickers show a preview under their
 their rows, at most `ui.timeline.image_rows` rows tall (16 by default):
 
 - A link preview's image is a preview too, sized and fetched the same way
-  as an image message's. mxt fetches it from your homeserver, where the
-  sender's client or bridge uploaded it, never from the linked site (see
+  as an image message's: from the Matrix media repository, through your
+  homeserver, never from the linked site. mxt fetches no linked page and
+  never asks your homeserver for a preview (see
   [Configuration](configuration.md#uitimeline)).
 - The protocol is the message view's, except where iTerm2 graphics or
   sixel would pass through tmux, which neither moves nor removes them when
@@ -237,10 +238,10 @@ their rows, at most `ui.timeline.image_rows` rows tall (16 by default):
   scrolling never wait for them. mxt keeps at most 64 of them, and 64 MiB,
   in memory, dropping the one shown least recently first, but never one on
   or near the screen.
-- A preview that cannot be fetched or decoded leaves its line alone,
-  without a message in the status line, until you open another room or
-  thread. A message that would not fit the pane with its preview shows its
-  line alone too.
+- A preview that cannot be fetched or decoded leaves its line (or a link
+  preview's rows) alone, without a message in the status line, until you
+  open another room or thread. A message that would not fit the pane with
+  its previews shows none of them.
 - What a scroll step costs depends on the protocol. Half blocks and kitty
   graphics redraw text, a few kilobytes per preview. Sixel outside tmux
   sends each preview's visible part again, tens of kilobytes. iTerm2

@@ -303,9 +303,9 @@ mxt shows only previews that the sender's client or bridge put in the
 message. It never fetches a linked page, and never asks your homeserver
 for a preview (its `preview_url` endpoint), which would hand it the links
 of messages that are encrypted end to bridge. All it fetches for a
-preview is its image, which the client or bridge uploaded to your
-homeserver. mxt up to 0.1.8 does not know `link_previews` and ignores it
-with a warning.
+preview is its image, from the Matrix media repository through your
+homeserver, as for an image message, never from the linked site. mxt up
+to 0.1.8 does not know `link_previews` and ignores it with a warning.
 
 mxt 0.1.4 does not know `ui.timeline`: it ignores the table with a
 warning, so a configuration shared with machines that run 0.1.4 can carry

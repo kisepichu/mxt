@@ -24,10 +24,11 @@ marked **Breaking:**.
 - Link previews: the previews a message carries, as the sender's client
   or bridge sends them (mautrix-discord sends Discord's link embeds), show
   under it, dim: the title, up to two rows of the description, the link's
-  host and, with `[ui.timeline] images` on, the image; `<CR>` shows them
-  in full. mxt never fetches the linked pages and never asks your
-  homeserver for a preview, which would hand it the links of encrypted
-  messages. `[ui.timeline] link_previews = "off"` hides them.
+  host and, with `[ui.timeline] images` on, the image; `<CR>` on a text
+  message, a notice or an emote shows them in full. mxt never fetches the
+  linked pages and never asks your homeserver for a preview, which would
+  hand it the links of encrypted messages.
+  `[ui.timeline] link_previews = "off"` hides them.
 
 ### Changed
 

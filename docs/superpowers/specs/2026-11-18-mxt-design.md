@@ -1744,12 +1744,11 @@ instead, and it never takes more than half of the width.
   part stays visible. A preview without a title or a description has no
   row for it. In these rows each control character and each line or
   paragraph separator is a space. With `ui.timeline.images = "on"` the
-  preview's image follows its
-  host row as an image's preview follows its line, without the `▏ `,
-  reserved from `og:image:width` and `og:image:height` (see "Images in
-  the timeline"); a preview whose image fails keeps its rows alone. The
-  timeline's search does not look into previews, and `gx` opens the
-  message's own links, never a preview's URL.
+  preview's image follows its host row as an image's preview follows its
+  line, without the `▏ `, reserved from `og:image:width` and
+  `og:image:height` (see "Images in the timeline"); a preview whose image
+  fails keeps its rows alone. The timeline's search does not look into
+  previews, and `gx` opens the message's own links, never a preview's URL.
   `ui.timeline.link_previews = "off"` shows none.
 - After a search, the matches of its pattern in the messages on the pane
   are highlighted until `:noh` (see "Search and jumps").

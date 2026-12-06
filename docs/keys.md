@@ -72,8 +72,9 @@ unless `ui.timeline.images = "off"` (see
 A link preview that a message carries (Beeper and mautrix bridges send
 them; mautrix-discord sends Discord's link embeds) follows it, dim and
 after `▏`: its title in bold, up to two rows of its description and the
-link's host, then its image, sized as an image's preview; `<CR>` shows
-previews in full. mxt never fetches the linked page.
+link's host, then its image, sized as an image's preview; `<CR>` on a
+text message, a notice or an emote shows its previews in full. mxt never
+fetches the linked page.
 `ui.timeline.link_previews = "off"` hides them (see
 [Configuration](configuration.md#uitimeline)).
 A message taller than the pane is cut with `[+N lines]`; `<CR>` shows it in
