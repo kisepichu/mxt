@@ -278,6 +278,21 @@ async fn an_unknown_alias_and_a_refused_join_say_why() {
 }
 
 #[tokio::test]
+async fn a_link_that_makes_ruma_panic_is_not_a_target() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.mock_join("!room:example.org", 0).await;
+    for link in [
+        "https://matrix.to/#///x",
+        "https://matrix.to/#/!room:example.org//?via=example.org",
+    ] {
+        assert_eq!(
+            adapter.answer(join(link)).await,
+            failed("Joining failed: not a room alias, room ID, user ID or matrix.to link")
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_joined_room_is_answered_by_its_id_or_aliases_without_a_request() {
     let mut adapter = Adapter::without_rooms().await;
     adapter.mock_join("!mxt:example.org", 0).await;
