@@ -8,6 +8,16 @@ marked **Breaking:**.
 
 ## [Unreleased]
 
+### Security
+
+- The `curve25519-dalek` crate, which end-to-end encryption uses through
+  vodozemac, is at 5.1.0, which fixes
+  [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)
+  (wrong results of scalar multiplication in its AVX-512 backend). The
+  release binaries and the Nix build do not use that backend; a build from
+  source did only with AVX-512 target features, for example
+  `-C target-cpu=native` on a CPU that has them.
+
 ## [0.1.6] - 2026-11-24
 
 ### Added
