@@ -398,6 +398,11 @@ fn any_answer_but_y_leaves_nothing() {
     for answer in ["n", "<Esc>", "x"] {
         let mut app = app();
         keys(&mut app, ":leave<CR>");
+        assert_eq!(
+            app.confirmation().as_deref(),
+            Some("Leave c:example.org? (y/n)"),
+            "{answer}"
+        );
         assert_eq!(no_timers(keys(&mut app, answer)), vec![], "{answer}");
         assert_eq!(app.confirmation(), None, "{answer}");
         assert_eq!(app.mode_label(None), "NORMAL", "{answer}");
@@ -482,7 +487,12 @@ fn a_failed_leave_is_shown_and_a_later_removal_says_left() {
 #[test]
 fn y_for_a_room_removed_while_asking_says_no_room() {
     let mut app = opened(); // !c open
-    keys(&mut app, "<C-w>hj:leave<CR>"); // about !b, which is not open
+    // The leave of !a in flight.
+    assert_eq!(
+        no_timers(keys(&mut app, "<C-w>hjj:leave<CR>y")),
+        vec![leave(A)]
+    );
+    keys(&mut app, "k:leave<CR>"); // about !b, which is not open
     assert_eq!(
         app.confirmation().as_deref(),
         Some("Leave b:example.org? (y/n)")
@@ -493,6 +503,64 @@ fn y_for_a_room_removed_while_asking_says_no_room() {
     assert_eq!(app.status().unwrap().kind, StatusKind::Error);
     assert_eq!(status(&app), Some("No room"));
     assert_eq!(app.open_room(), Some(&id(C)));
+    // The note of !a's leave is unchanged.
+    app.update(Msg::RoomRemoved(id(A)));
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some("Left a:example.org"));
+}
+
+#[test]
+fn opening_a_direct_message_the_other_person_never_joined_says_so_until_they_join() {
+    let mut app = app();
+    let dm = invited_bot(room(B, 20, 0), Some("2026-03-01"));
+    app.update(Msg::RoomUpserted(dm.clone()));
+    // `<CR>` on !b in the room list.
+    assert_eq!(no_timers(keys(&mut app, "j<CR>")), vec![subscribe(B)]);
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    // Again on the open room, which only focuses the timeline.
+    assert_eq!(no_timers(keys(&mut app, "<C-w>h<CR>")), vec![]);
+    assert_eq!(app.focus(), Focus::Timeline);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    // Another room's update leaves the note.
+    app.update(Msg::RoomUpserted(room(A, 15, 1)));
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    // The open room's own update, such as new unread counts, while the
+    // person is still invited, leaves it.
+    app.update(Msg::RoomUpserted(RoomSummary {
+        unread: UnreadCounts {
+            messages: 3,
+            ..UnreadCounts::default()
+        },
+        ..dm.clone()
+    }));
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    // The person joined.
+    app.update(Msg::RoomUpserted(RoomSummary {
+        invitee: None,
+        ..dm
+    }));
+    assert_eq!(app.status(), None);
+    keys(&mut app, ":open a:ex<CR>:open b:ex<CR>");
+    assert_eq!(app.open_room(), Some(&id(B)));
+    assert_eq!(app.status(), None);
+}
+
+#[test]
+fn the_persons_join_leaves_another_status() {
+    let mut app = app();
+    let dm = invited_bot(room(B, 20, 0), Some("2026-03-01"));
+    app.update(Msg::RoomUpserted(dm.clone()));
+    keys(&mut app, "j<CR>");
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    keys(&mut app, ":open nomatch<CR>");
+    assert_eq!(status(&app), Some("No matching room"));
+    app.update(Msg::RoomUpserted(RoomSummary {
+        invitee: None,
+        ..dm
+    }));
+    assert_eq!(app.status().unwrap().kind, StatusKind::Error);
+    assert_eq!(status(&app), Some("No matching room"));
 }
 
 #[test]

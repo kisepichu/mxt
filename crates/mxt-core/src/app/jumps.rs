@@ -115,6 +115,10 @@ pub(super) enum JumpDirection {
 pub(super) struct JumpWait {
     target: WaitTarget,
     then: AfterGone,
+    /// Whether the opening that the wait follows said the open room's
+    /// never-joined note, which the arrival says again (see
+    /// [`App::arrived`]).
+    note: bool,
     /// The grace period's timer, while the timeline's start is loaded
     /// without the target.
     grace: Option<TimerId>,
@@ -356,31 +360,34 @@ impl App {
     ) {
         self.jumps.index = index;
         let Jump { timeline, event } = self.jumps.entries[index].clone();
-        self.open_at(room, RoomSwitch::FromJumpList, effects);
+        let note = self.open_at(room, RoomSwitch::FromJumpList, effects);
         self.show_timeline(&timeline, effects);
         let then = AfterGone::Next { direction, skipped };
         match event {
-            Some(event) => self.place_or_wait(WaitTarget::Event(event), then, effects),
+            Some(event) => self.place_or_wait(WaitTarget::Event(event), then, note, effects),
             None => {
                 self.timeline.follow();
-                self.arrived(then);
+                self.arrived(then, note);
             }
         }
     }
 
     /// Puts the cursor on `target` in the shown timeline, or, when it is
     /// not loaded yet, waits for it while older messages load; `then` says
-    /// what follows when it is gone, at once when it is absent.
+    /// what follows when it is gone, at once when it is absent. `note`
+    /// says that the opening before it said the open room's never-joined
+    /// note (see [`App::arrived`]).
     pub(super) fn place_or_wait(
         &mut self,
         target: WaitTarget,
         then: AfterGone,
+        note: bool,
         effects: &mut Vec<Effect>,
     ) {
         match self.timeline.find(&target) {
             Found::At(at) => {
                 self.place_timeline_cursor(at, effects);
-                return self.arrived(then);
+                return self.arrived(then, note);
             }
             Found::Absent => return self.gone(then, effects),
             Found::NotYet => {}
@@ -394,6 +401,7 @@ impl App {
         self.jump_wait = Some(JumpWait {
             target,
             then,
+            note,
             grace: None,
         });
         // Loads older messages, or starts the grace period when the start is
@@ -402,11 +410,21 @@ impl App {
     }
 
     /// The status once the cursor is where it goes: what was skipped, or
-    /// nothing, and no [`LOADING`] left on the status line.
-    fn arrived(&mut self, then: AfterGone) {
-        match then.skipped() {
-            Some(text) => self.set_status(StatusKind::Info, text),
-            None => self.clear_loading(LOADING),
+    /// else no [`LOADING`] left on the status line. When `note` says that
+    /// the opening the wait follows said the open room's never-joined note,
+    /// which [`LOADING`] replaced, the note comes back in its place while
+    /// the room's summary still has an `invitee` (design, "Direct messages
+    /// the other person never joined").
+    fn arrived(&mut self, then: AfterGone, note: bool) {
+        if let Some(text) = then.skipped() {
+            self.set_status(StatusKind::Info, text);
+        } else if note
+            && self.status().is_some_and(|status| status.text == LOADING)
+            && let Some(text) = self.open_room_note()
+        {
+            self.set_status(StatusKind::Info, text);
+        } else {
+            self.clear_loading(LOADING);
         }
     }
 
@@ -437,10 +455,10 @@ impl App {
         };
         match self.timeline.find(&wait.target) {
             Found::At(at) => {
-                let then = wait.then;
+                let (then, note) = (wait.then, wait.note);
                 self.jump_wait = None;
                 self.place_timeline_cursor(at, effects);
-                self.arrived(then);
+                self.arrived(then, note);
             }
             Found::Absent => {
                 let then = wait.then;
@@ -490,7 +508,7 @@ impl App {
         match at {
             Some(at) => {
                 self.place_timeline_cursor(at, effects);
-                self.arrived(wait.then);
+                self.arrived(wait.then, wait.note);
             }
             None => self.gone(wait.then, effects),
         }
@@ -513,7 +531,8 @@ impl App {
             }
             AfterGone::Follow => {
                 self.timeline.follow();
-                self.arrived(then);
+                // `thread.close`'s wait follows no opening.
+                self.arrived(then, false);
             }
             AfterGone::NotLoaded(sought) => {
                 self.set_status(StatusKind::Error, sought.not_loaded());

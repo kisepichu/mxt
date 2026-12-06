@@ -3,24 +3,27 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jiff::{fmt::strtime, tz::TimeZone};
 use matrix_sdk::{
     Client, Room, RoomDisplayName, RoomMemberships, RoomState,
     deserialized_responses::SyncOrStrippedState,
     notification_settings::{NotificationSettings, RoomNotificationMode},
+    room::RoomMember,
     ruma::{
-        self, OwnedRoomId, OwnedUserId,
+        self, MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId,
         events::{
             receipt::{ReceiptThread, ReceiptType},
+            room::member::MembershipState,
             space::parent::SpaceParentEventContent,
         },
     },
 };
 use mxt_core::{
-    ids::{RoomId, Timestamp},
+    ids::{RoomId, Timestamp, UserId},
     msg::Msg,
     room::{
-        BridgeInfo, BridgedChannel, Invite, NotificationMode, RoomKind, RoomName, RoomSummary,
-        UnreadCounts, network_name,
+        BridgeInfo, BridgedChannel, Invite, Invitee, NotificationMode, RoomKind, RoomName,
+        RoomSummary, UnreadCounts, network_name,
     },
 };
 use tokio::sync::{
@@ -55,6 +58,8 @@ pub(crate) struct RoomFacts {
     pub canonical_parent_name: Option<String>,
     /// One entry per joined parent space, `""` for unnamed ones.
     pub joined_parent_names: Vec<String>,
+    /// The never-joined note's person (see `invitee`).
+    pub invitee: Option<Invitee>,
 }
 
 pub(crate) fn summary(facts: &RoomFacts) -> RoomSummary {
@@ -87,6 +92,7 @@ pub(crate) fn summary(facts: &RoomFacts) -> RoomSummary {
         latest_activity: facts.latest,
         last_read: facts.last_read,
         bridged: facts.bridged.clone(),
+        invitee: facts.invitee.clone(),
     }
 }
 
@@ -192,6 +198,10 @@ pub(crate) struct Rooms {
     /// The pending invites the core has, sorted by name; `None` before the
     /// first `Msg::Invites`.
     invites: Option<Vec<Invite>>,
+    /// The system time zone, taken once as the task starts, as `mxt-tui`
+    /// takes the zone it dates the timeline in: the never-joined note's
+    /// date is in it (see `date_in`).
+    zone: TimeZone,
 }
 
 struct Listed {
@@ -212,6 +222,7 @@ impl Rooms {
             listed: HashMap::new(),
             spaces: Spaces::default(),
             invites: None,
+            zone: TimeZone::system(),
         }
     }
 
@@ -268,7 +279,8 @@ impl Rooms {
     /// Reads the room's facts and sends its summary when they changed.
     async fn refresh(&mut self, room: &Room) {
         let id = room.room_id().to_owned();
-        let (facts, parents) = match room_facts(&self.client, &self.settings, room).await {
+        let facts = room_facts(&self.client, &self.settings, &self.zone, room).await;
+        let (facts, parents) = match facts {
             Ok(facts) => facts,
             Err(error) => {
                 warn!("reading a room for the room list failed: {}", error.brief());
@@ -471,6 +483,7 @@ fn changes(
 async fn room_facts(
     client: &Client,
     settings: &NotificationSettings,
+    zone: &TimeZone,
     room: &Room,
 ) -> Result<(RoomFacts, Vec<Parent>), Error> {
     let bridge = bridges::bridge(room).await?;
@@ -480,11 +493,20 @@ async fn room_facts(
             .map(|partner| partner.name),
         None => None,
     };
+    let target = direct_target(room).await?;
+    let target_member = target.as_ref().and_then(|(_, member)| member.as_ref());
     let (is_direct, dm_partner_name) = match bridged_partner {
         Some(name) => (true, Some(name)),
-        None if room.is_direct().await? => (true, dm_partner_name(room).await?),
+        None if room.is_direct().await? => {
+            let name = target_member.and_then(|member| member.display_name());
+            let name = name.filter(|name| !name.trim().is_empty());
+            (true, name.map(str::to_owned))
+        }
         None => (false, None),
     };
+    let invitee = target
+        .as_ref()
+        .and_then(|(user, _)| invitee(user, target_member?, zone));
     let parents = parent_spaces(client, room).await?;
     let (bridge, bridged) = match bridge {
         Some(bridge) => (Some(bridge.info), bridge.channels),
@@ -516,6 +538,7 @@ async fn room_facts(
             .iter()
             .filter_map(|parent| parent.name.clone())
             .collect(),
+        invitee,
     };
     Ok((facts, parents))
 }
@@ -538,8 +561,12 @@ async fn last_read(room: &Room) -> Result<Option<Timestamp>, Error> {
     Ok(latest.map(|ts| Timestamp::from_millis(ts.0.into())))
 }
 
-/// From the store only: no `/members` request.
-async fn dm_partner_name(room: &Room) -> Result<Option<String>, Error> {
+/// The room's one `m.direct` target when it is a user, as
+/// `Client::get_dm_rooms` requires one, with their member event from the
+/// store only (no `/members` request; members are lazy-loaded, so it may
+/// lack it): it names a direct message without a bridged partner, and
+/// gives the never-joined note.
+async fn direct_target(room: &Room) -> Result<Option<(OwnedUserId, Option<RoomMember>)>, Error> {
     let targets = room.direct_targets();
     let mut targets = targets.iter();
     let (Some(target), None) = (targets.next(), targets.next()) else {
@@ -549,9 +576,32 @@ async fn dm_partner_name(room: &Room) -> Result<Option<String>, Error> {
         return Ok(None);
     };
     let member = room.get_member_no_sync(user).await?;
-    Ok(member
-        .and_then(|member| member.display_name().map(str::to_owned))
-        .filter(|name| !name.trim().is_empty()))
+    Ok(Some((user.to_owned(), member)))
+}
+
+/// The never-joined note's person (design, "Direct messages the other
+/// person never joined"): the direct target `user` when the store has
+/// their membership as invited, with the local date of the invite in
+/// `zone`. A joined room's member events are sync events, which have a
+/// time; `invited` is `None` without one.
+fn invitee(user: &ruma::UserId, member: &RoomMember, zone: &TimeZone) -> Option<Invitee> {
+    (*member.membership() == MembershipState::Invite).then(|| Invitee {
+        user: UserId::new(user.as_str()),
+        invited: member
+            .event()
+            .origin_server_ts()
+            .and_then(|ts| date_in(ts, zone)),
+    })
+}
+
+/// The local date of `ts` in `zone`, `%Y-%m-%d`; `None` when the time does
+/// not convert. The matrix adapter formats the never-joined note's date
+/// because the core reads no clock and formats no local time, and the
+/// status line is the core's text (design, "Direct messages the other
+/// person never joined").
+fn date_in(ts: MilliSecondsSinceUnixEpoch, zone: &TimeZone) -> Option<String> {
+    let time = jiff::Timestamp::from_millisecond(i64::from(ts.0)).ok()?;
+    strtime::format("%Y-%m-%d", &time.to_zoned_datetime(zone.clone())).ok()
 }
 
 /// The other person of a bridged direct message.
@@ -740,10 +790,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use matrix_sdk::{
-        ruma::{
-            MilliSecondsSinceUnixEpoch, event_id, owned_device_id, owned_event_id, owned_room_id,
-            room_id, user_id,
-        },
+        ruma::{event_id, owned_device_id, owned_event_id, owned_room_id, room_id, user_id},
         test_utils::mocks::MatrixMockServer,
     };
     use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
@@ -783,6 +830,7 @@ mod tests {
             bridged: Vec::new(),
             canonical_parent_name: None,
             joined_parent_names: Vec::new(),
+            invitee: None,
         }
     }
 
@@ -1064,7 +1112,8 @@ mod tests {
             .into_event();
         let read = JoinedRoomBuilder::new(room_id!("!read:example.org")).add_receipt(receipts);
         let read = server.sync_room(&client, read).await;
-        let (facts, _) = room_facts(&client, &settings, &read).await.unwrap();
+        let zone = TimeZone::UTC;
+        let (facts, _) = room_facts(&client, &settings, &zone, &read).await.unwrap();
         assert_eq!(facts.last_read, Some(Timestamp::from_millis(2000)));
 
         // The unthreaded `m.read`, which mxt sends by default and most
@@ -1088,12 +1137,14 @@ mod tests {
             .into_event();
         let public = JoinedRoomBuilder::new(room_id!("!public:example.org")).add_receipt(receipts);
         let public = server.sync_room(&client, public).await;
-        let (facts, _) = room_facts(&client, &settings, &public).await.unwrap();
+        let (facts, _) = room_facts(&client, &settings, &zone, &public)
+            .await
+            .unwrap();
         assert_eq!(facts.last_read, Some(Timestamp::from_millis(2000)));
 
         let never = JoinedRoomBuilder::new(room_id!("!never:example.org"));
         let never = server.sync_room(&client, never).await;
-        let (facts, _) = room_facts(&client, &settings, &never).await.unwrap();
+        let (facts, _) = room_facts(&client, &settings, &zone, &never).await.unwrap();
         assert_eq!(facts.last_read, None);
     }
 
@@ -1214,6 +1265,110 @@ mod tests {
             Msg::RoomUpserted(summary) => assert_eq!(summary.id, RoomId::new(c.as_str())),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// 2026-03-01 22:00 UTC.
+    fn march_1_22h_utc() -> MilliSecondsSinceUnixEpoch {
+        MilliSecondsSinceUnixEpoch(ruma::UInt::new(1_772_402_400_000).unwrap())
+    }
+
+    #[test]
+    fn the_invite_date_is_the_local_date_in_the_zone() {
+        let ts = march_1_22h_utc();
+        assert_eq!(date_in(ts, &TimeZone::UTC).as_deref(), Some("2026-03-01"));
+        let plus_9 = TimeZone::fixed(jiff::tz::Offset::constant(9));
+        assert_eq!(date_in(ts, &plus_9).as_deref(), Some("2026-03-02"));
+    }
+
+    /// The next `Msg::RoomUpserted` of `room`, past those of other rooms
+    /// and the pending invites.
+    async fn upserted(from_rooms: &mut UnboundedReceiver<Msg>, room: &ruma::RoomId) -> RoomSummary {
+        loop {
+            match next(from_rooms).await {
+                Msg::RoomUpserted(summary) if summary.id.as_str() == room.as_str() => {
+                    return summary;
+                }
+                Msg::RoomUpserted(_) | Msg::Invites(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// The never-joined note's person (design, "Direct messages the other
+    /// person never joined"): the one `m.direct` target whom the store has
+    /// as invited, until a sync brings their join; not a target who
+    /// joined, nor one without a member event in the store (members are
+    /// lazy-loaded).
+    #[tokio::test]
+    async fn a_direct_message_whose_target_is_only_invited_has_an_invitee_until_they_join() {
+        let server = MatrixMockServer::new().await;
+        let client = logged_in(&server).await;
+        let settings = client.notification_settings().await;
+        let me = user_id!("@alice:example.org");
+        let (bot, bob, carol) = (
+            user_id!("@bot:example.org"),
+            user_id!("@bob:example.org"),
+            user_id!("@carol:example.org"),
+        );
+        let (dm, joined, lazy) = (
+            room_id!("!dm:example.org"),
+            room_id!("!joined:example.org"),
+            room_id!("!lazy:example.org"),
+        );
+        let f = EventFactory::new();
+        let direct = f
+            .direct()
+            .add_user(bot.to_owned().into(), dm)
+            .add_user(bob.to_owned().into(), joined)
+            .add_user(carol.to_owned().into(), lazy);
+        let invite = f.member(me).invited(bot).server_ts(march_1_22h_utc());
+        server
+            .mock_sync()
+            .ok_and_run(&client, |builder| {
+                builder
+                    .add_joined_room(
+                        JoinedRoomBuilder::new(dm)
+                            .add_state_event(f.member(me))
+                            .add_state_event(invite),
+                    )
+                    .add_joined_room(
+                        JoinedRoomBuilder::new(joined)
+                            .add_state_event(f.member(me))
+                            .add_state_event(f.member(bob)),
+                    )
+                    .add_joined_room(JoinedRoomBuilder::new(lazy).add_state_event(f.member(me)))
+                    .add_global_account_data(direct);
+            })
+            .await;
+        let (to_core, mut from_rooms) = mpsc::unbounded_channel();
+        let (responses, synced) = broadcast::channel(4);
+        let mut tasks = JoinSet::new();
+        tasks.spawn(run(Rooms::new(client.clone(), settings, to_core), synced));
+        let mut started = HashMap::new();
+        while started.len() < 3 {
+            match next(&mut from_rooms).await {
+                Msg::RoomUpserted(summary) => {
+                    assert_eq!(summary.kind, RoomKind::Direct, "{}", summary.id);
+                    started.insert(summary.id.to_string(), summary.invitee);
+                }
+                Msg::Invites(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        let invitee = Invitee {
+            user: UserId::new(bot.as_str()),
+            invited: date_in(march_1_22h_utc(), &TimeZone::system()),
+        };
+        assert!(invitee.invited.is_some());
+        assert_eq!(started[dm.as_str()], Some(invitee));
+        assert_eq!(started[joined.as_str()], None);
+        assert_eq!(started[lazy.as_str()], None);
+
+        // The bot joins.
+        let join = JoinedRoomBuilder::new(dm).add_state_event(f.member(bot));
+        server.sync_room(&client, join).await;
+        responses.send(Arc::from([dm.to_owned()])).unwrap();
+        assert_eq!(upserted(&mut from_rooms, dm).await.invitee, None);
     }
 
     #[test]

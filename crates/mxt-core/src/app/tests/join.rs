@@ -201,6 +201,54 @@ fn already_clears_the_joining_status_and_created_says_so() {
 }
 
 #[test]
+fn a_direct_message_the_other_person_never_joined_says_so_when_it_opens() {
+    let mut app = app();
+    let b = "!b:example.org";
+    app.update(Msg::RoomUpserted(invited_bot(
+        room(b, 20, 0),
+        Some("2026-03-01"),
+    )));
+    keys(&mut app, &format!(":join {BOT}<CR>"));
+    assert_eq!(
+        app.update(joined(BOT, b, JoinedHow::Already)),
+        vec![subscribe(b)]
+    );
+    // `Joining…` is gone.
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    // The same answer while the room is open.
+    keys(&mut app, &format!(":join {BOT}<CR>"));
+    assert_eq!(app.update(joined(BOT, b, JoinedHow::Already)), vec![]);
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+
+    // Without the invite's time.
+    let mut app = super::app();
+    app.update(Msg::RoomUpserted(invited_bot(room(b, 20, 0), None)));
+    keys(&mut app, &format!(":join {BOT}<CR>"));
+    app.update(joined(BOT, b, JoinedHow::Already));
+    assert_eq!(
+        status(&app),
+        Some("@bot:example.org has not joined this room")
+    );
+
+    // `Created` says so instead.
+    let mut app = super::app();
+    app.update(Msg::RoomUpserted(invited_bot(
+        room(b, 20, 0),
+        Some("2026-03-01"),
+    )));
+    keys(&mut app, &format!(":join {BOT}<CR>"));
+    app.update(Msg::NoDirectMessage {
+        target: BOT.into(),
+        user: UserId::new(BOT),
+    });
+    keys(&mut app, "y");
+    app.update(joined(BOT, b, JoinedHow::Created));
+    assert_eq!(app.open_room(), Some(&id(b)));
+    assert_eq!(status(&app), Some("Created a direct message"));
+}
+
+#[test]
 fn a_key_or_another_join_ends_the_wait() {
     let mut app = app();
     keys(&mut app, &format!(":join {NEW}<CR>"));

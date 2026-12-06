@@ -55,14 +55,15 @@ impl App {
     /// focuses the timeline when it is the open room, then goes to `event`
     /// as `gd` goes to the replied-to message. Opening another room records
     /// the jump; in the open room, going to the message records the
-    /// position where `gx` was pressed.
+    /// position where `gx` was pressed. A never-joined note that opening
+    /// said comes back once the message is placed.
     fn open_linked(&mut self, index: usize, event: Option<EventId>, effects: &mut Vec<Effect>) {
         let switching = self.open_room.as_ref() != Some(&self.rooms.rooms()[index].id);
-        self.open_at(index, RoomSwitch::Recorded, effects);
+        let note = self.open_at(index, RoomSwitch::Recorded, effects);
         if let Some(event) = event {
             // Opening the open room moved nothing.
             let jump = if switching { None } else { self.position() };
-            self.go_to_event(event, Sought::Link, jump, effects);
+            self.go_to_event(event, Sought::Link, jump, note, effects);
         }
     }
 
@@ -72,7 +73,9 @@ impl App {
     /// "Discord message links"). Opening another room records the jump. In
     /// the open room the position where `gx` was pressed is recorded before
     /// the main timeline shows, unless the message is absent from it at
-    /// once: a link whose message mxt cannot place records nothing.
+    /// once: a link whose message mxt cannot place records nothing. A
+    /// never-joined note that opening said comes back once the message is
+    /// placed.
     fn open_discord(&mut self, index: usize, time: Timestamp, effects: &mut Vec<Effect>) {
         let target = WaitTarget::Time(time);
         let then = AfterGone::NotLoaded(Sought::Link);
@@ -87,7 +90,7 @@ impl App {
             self.record_jump();
             self.leave_thread(effects);
         }
-        self.open_at(index, RoomSwitch::Recorded, effects);
-        self.place_or_wait(target, then, effects);
+        let note = self.open_at(index, RoomSwitch::Recorded, effects);
+        self.place_or_wait(target, then, note, effects);
     }
 }

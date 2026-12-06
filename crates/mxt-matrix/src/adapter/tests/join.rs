@@ -184,6 +184,25 @@ impl Adapter {
             })
             .collect()
     }
+
+    /// The time of the SDK's latest event of `room`, once it has computed
+    /// it: the sync listens to a room's latest event only from the room's
+    /// second sync on, and the SDK computes it in a task of its own.
+    async fn latest_event_time(&self, room: &str) -> ruma::MilliSecondsSinceUnixEpoch {
+        let id = room_id(room);
+        let latest_events = self.client.latest_events().await;
+        assert!(latest_events.listen_to_room(&id).await.unwrap());
+        let room = self.client.get_room(&id).unwrap();
+        let computed = async {
+            loop {
+                if let Some(time) = room.latest_event_timestamp() {
+                    return time;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(WAIT, computed).await.expect("the latest event")
+    }
 }
 
 #[tokio::test]
@@ -432,6 +451,68 @@ async fn a_room_in_m_direct_that_the_user_left_is_skipped() {
         })
         .await;
     assert_eq!(adapter.answer(join(BOB)).await, no_dm(BOB));
+}
+
+#[tokio::test]
+async fn a_room_in_m_direct_whose_person_is_only_invited_is_opened() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.creates_nothing().await;
+    // The bot's only member event is the user's invite, never answered,
+    // as in a room created before the bridge was set up again.
+    let f = EventFactory::new();
+    let invited = f.member(&user_id(ME)).invited(&user_id(BOT));
+    let room = room_with("!dm:example.org", &[ME], 1).add_state_event(invited);
+    let direct = f
+        .direct()
+        .add_user(user_id(BOT).into(), &room_id("!dm:example.org"));
+    adapter
+        .server
+        .mock_sync()
+        .ok_and_run(&adapter.client, |sync| {
+            sync.add_joined_room(room).add_global_account_data(direct);
+        })
+        .await;
+    let uri = "matrix:u/discordbot:example.org";
+    for (effect, target) in [(join(BOT), BOT), (find(uri), uri), (create_dm(BOT), BOT)] {
+        assert_eq!(
+            adapter.answer(effect).await,
+            joined(target, "!dm:example.org", JoinedHow::Already),
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_room_where_the_person_joined_wins_over_a_newer_invited_only_one() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.creates_nothing().await;
+    let (old, new) = ("!old:example.org", "!new:example.org");
+    let f = EventFactory::new();
+    let older = f.text_msg("hello").sender(&user_id(BOB)).server_ts(1_000);
+    let old_room = room_with(old, &[ME, BOB], 0).add_timeline_event(older);
+    let invited = f.member(&user_id(ME)).invited(&user_id(BOB));
+    let newer = f.text_msg("hello?").sender(&user_id(ME)).server_ts(2_000);
+    let new_room = room_with(new, &[ME], 1)
+        .add_state_event(invited)
+        .add_timeline_event(newer);
+    let direct = f
+        .direct()
+        .add_user(user_id(BOB).into(), &room_id(old))
+        .add_user(user_id(BOB).into(), &room_id(new));
+    adapter
+        .server
+        .mock_sync()
+        .ok_and_run(&adapter.client, |sync| {
+            sync.add_joined_room(old_room)
+                .add_joined_room(new_room)
+                .add_global_account_data(direct);
+        })
+        .await;
+    assert!(adapter.latest_event_time(old).await < adapter.latest_event_time(new).await);
+    assert_eq!(
+        adapter.answer(join(BOB)).await,
+        joined(BOB, old, JoinedHow::Already)
+    );
 }
 
 #[tokio::test]

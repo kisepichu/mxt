@@ -5,7 +5,7 @@ use crate::ids::{RoomId, TimelineId, Timestamp, UserId};
 use crate::keymap::{Keymap, TableId};
 use crate::keys::KeySeq;
 use crate::msg::{EditorMode, Msg, Pane};
-use crate::room::{NotificationMode, RoomKind, RoomName, RoomSummary, UnreadCounts};
+use crate::room::{Invitee, NotificationMode, RoomKind, RoomName, RoomSummary, UnreadCounts};
 use crate::settings::Settings;
 use crate::timeline::{ReactionGroup, ReactionSender, TimelineEntry, TimelineItem};
 
@@ -23,6 +23,12 @@ mod timeline;
 
 /// The user's own ID.
 const ME: &str = "@me:example.org";
+/// The other person of a direct message who was invited on 2026-03-01 and
+/// has not joined (see [`invited_bot`]).
+const BOT: &str = "@bot:example.org";
+/// The status when a direct message opens whose other person, [`BOT`], has
+/// not joined.
+const NEVER_JOINED: &str = "@bot:example.org has not joined this room (invited 2026-03-01)";
 
 /// The reactions with `key` from `senders`, oldest first, without names;
 /// the user's own among them exactly when `ME` is among the senders.
@@ -75,6 +81,19 @@ fn room(rid: &str, at: u64, messages: u64) -> RoomSummary {
         latest_activity: Some(Timestamp::from_millis(at)),
         last_read: None,
         bridged: Vec::new(),
+        invitee: None,
+    }
+}
+/// `summary` as a direct message whose other person, [`BOT`], was invited
+/// (on `invited`, a local date) and has not joined.
+fn invited_bot(summary: RoomSummary, invited: Option<&str>) -> RoomSummary {
+    RoomSummary {
+        kind: RoomKind::Direct,
+        invitee: Some(Invitee {
+            user: UserId::new(BOT),
+            invited: invited.map(Into::into),
+        }),
+        ..summary
     }
 }
 fn app_with(user: Vec<(TableId, KeySeq, Binding)>) -> App {

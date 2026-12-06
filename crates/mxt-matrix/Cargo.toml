@@ -11,6 +11,9 @@ publish = false
 [dependencies]
 futures-util.workspace = true
 image.workspace = true
+# The local date of the invite in a room summary's never-joined note, in
+# the zone `mxt-tui` dates the timeline in.
+jiff.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
 mime_guess.workspace = true

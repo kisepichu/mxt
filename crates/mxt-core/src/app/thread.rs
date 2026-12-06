@@ -104,7 +104,7 @@ impl App {
         }
         self.record_jump();
         if let Some(root) = self.leave_thread(effects) {
-            self.place_or_wait(WaitTarget::Event(root), AfterGone::Follow, effects);
+            self.place_or_wait(WaitTarget::Event(root), AfterGone::Follow, false, effects);
         }
     }
 

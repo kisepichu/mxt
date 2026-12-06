@@ -7,7 +7,7 @@ use crate::action::NotifyMode;
 use crate::effect::{Effect, MatrixEffect};
 use crate::ids::{RoomId, Timestamp};
 use crate::msg::Pane;
-use crate::room::{NotificationMode, RoomSummary};
+use crate::room::{Invitee, NotificationMode, RoomSummary};
 use crate::rooms::{RoomTarget, resolve_room};
 
 /// When no room matches a target or the picker's query.
@@ -26,9 +26,24 @@ pub(super) enum RoomSwitch {
 impl App {
     /// The cursor stays on its room when the order changes, but for the
     /// open room's first move (see `rooms_moved`), which only an update of
-    /// the open room itself makes.
+    /// the open room itself makes. When the person of the open room's
+    /// never-joined note has joined (the stored summary has an `invitee`,
+    /// the new one has none) while the status line still shows that note,
+    /// the status is hidden, as `open_joined` hides `Joining…`.
     pub(super) fn upsert_room(&mut self, summary: RoomSummary) {
         let open = self.open_room.as_ref() == Some(&summary.id);
+        if open
+            && summary.invitee.is_none()
+            && let Some(invitee) = self
+                .rooms
+                .get(&summary.id)
+                .and_then(|room| room.invitee.as_ref())
+            && self
+                .status()
+                .is_some_and(|shown| shown.text == never_joined(invitee))
+        {
+            self.status_shown = false;
+        }
         let (old, new) = self.rooms.upsert(summary);
         let open_room_moved = open && old.is_some_and(|old| old != new);
         self.rooms_moved(open_room_moved, |row| Some(follow(row, old, new)));
@@ -99,9 +114,13 @@ impl App {
                 Ordering::Equal => last.map(|last| row.min(last)),
             });
         }
-        let left = removed
-            .filter(|_| self.leaving.take_if(|room| *room == id).is_some())
-            .map(|(_, summary)| summary.name);
+        let left = match removed {
+            Some((_, summary)) if self.leaving.as_ref() == Some(&id) => {
+                self.leaving = None;
+                Some(summary.name)
+            }
+            _ => None,
+        };
         if self.open_room.as_ref() == Some(&id) {
             // Before the room stops being the open one, for its thread.
             self.reset_timeline(effects);
@@ -149,7 +168,9 @@ impl App {
     /// Opens the room with `id` as `room.open` does.
     pub(super) fn open_id(&mut self, id: &RoomId, effects: &mut Vec<Effect>) {
         match self.rooms.position(id) {
-            Some(index) => self.open_at(index, RoomSwitch::Recorded, effects),
+            Some(index) => {
+                self.open_at(index, RoomSwitch::Recorded, effects);
+            }
             None => self.set_status(StatusKind::Error, NO_MATCHING_ROOM),
         }
     }
@@ -164,12 +185,27 @@ impl App {
     /// its place only shifts it (see `rooms_moved`). An open room only gets
     /// the focus. This is the one place where the open room becomes another
     /// room, so a recorded switch puts the position before it into the jump
-    /// list whichever action or answer opens the room (design, "Jump
-    /// list").
-    pub(super) fn open_at(&mut self, index: usize, switch: RoomSwitch, effects: &mut Vec<Effect>) {
-        let id = &self.rooms.rooms()[index].id;
-        if self.open_room.as_ref() != Some(id) {
-            let id = id.clone();
+    /// list"), and a room whose summary has an `invitee` says so (design,
+    /// "Direct messages the other person never joined") on every opening,
+    /// also of the open room by an action or an answer, but not on a move
+    /// of the jump list inside the open room. Whether it said the note,
+    /// which the arrival of a message the same action waits for says again
+    /// (see `App::arrived`).
+    pub(super) fn open_at(
+        &mut self,
+        index: usize,
+        switch: RoomSwitch,
+        effects: &mut Vec<Effect>,
+    ) -> bool {
+        let room = &self.rooms.rooms()[index];
+        let switching = self.open_room.as_ref() != Some(&room.id);
+        let note = room
+            .invitee
+            .as_ref()
+            .filter(|_| switching || switch == RoomSwitch::Recorded)
+            .map(never_joined);
+        if switching {
+            let id = room.id.clone();
             if switch == RoomSwitch::Recorded {
                 self.record_jump();
             }
@@ -188,6 +224,18 @@ impl App {
             effects.push(Effect::Matrix(MatrixEffect::SubscribeTimeline(id)));
         }
         self.focus = Focus::Timeline;
+        let said = note.is_some();
+        if let Some(note) = note {
+            self.set_status(StatusKind::Info, note);
+        }
+        said
+    }
+
+    /// The open room's never-joined note, while its summary has an
+    /// `invitee`.
+    pub(super) fn open_room_note(&self) -> Option<String> {
+        let room = self.rooms.get(self.open_room.as_ref()?)?;
+        room.invitee.as_ref().map(never_joined)
     }
 
     /// The room that `room.mark_read`, `room.mute`, `room.unmute`,
@@ -310,6 +358,16 @@ impl App {
         self.set_status(StatusKind::Info, format!("Leaving {name}…"));
         self.leaving = Some(room.clone());
         effects.push(Effect::Matrix(MatrixEffect::Leave { room }));
+    }
+}
+
+/// The never-joined note (design, "Direct messages the other person never
+/// joined"): `<user> has not joined this room (invited <date>)`, without
+/// the date when the invite's time is unknown.
+fn never_joined(invitee: &Invitee) -> String {
+    match &invitee.invited {
+        Some(date) => format!("{} has not joined this room (invited {date})", invitee.user),
+        None => format!("{} has not joined this room", invitee.user),
     }
 }
 

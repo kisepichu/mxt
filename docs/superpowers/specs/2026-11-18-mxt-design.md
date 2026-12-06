@@ -3073,10 +3073,16 @@ whenever such a room opens (the supervisor's decision (c2) of
   focuses the timeline (`<CR>` on it in the room list, `:join @user`
   with it open), but not when the jump list moves inside the open room.
   A status that the same action sets afterwards replaces it, as statuses
-  replace each other: `Joined <room>`, `Created a direct message`, a
-  jump's or a link's message. While the note is still shown for the open
-  room (no key since), a summary of that room without an `invitee` takes
-  it off the status line; the next opening says nothing.
+  replace each other: `Joined <room>`, `Created a direct message`, what a
+  jump skipped, a jump's or a link's error (`The linked message is not
+  loaded`, say). `Loading older messages…`, while the message of the
+  jump or the link that opened the room loads, replaces it only until
+  the message is placed: the note then comes back in its place, rather
+  than an empty status line, while the room's summary still has an
+  `invitee` (the owner's decision on #129's review). While the note is
+  still shown for the open room (no key since), a summary of that room
+  without an `invitee` takes it off the status line; the next opening
+  says nothing.
 - Why the summary, not the lookup's answer: the note must show whichever
   way the room opens, the room list included, and only the room list
   task sees every room. The core keeps every listed room's summary

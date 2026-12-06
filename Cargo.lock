@@ -3029,6 +3029,7 @@ version = "0.1.8"
 dependencies = [
  "futures-util",
  "image",
+ "jiff",
  "matrix-sdk",
  "matrix-sdk-test",
  "matrix-sdk-ui",

@@ -476,6 +476,7 @@ mod tests {
             latest_activity: at.map(Timestamp::from_millis),
             last_read: None,
             bridged: Vec::new(),
+            invitee: None,
         }
     }
 
