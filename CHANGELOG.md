@@ -8,6 +8,8 @@ marked **Breaking:**.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-06
+
 ### Added
 
 - `:leave` (action `room.leave`, no default key) leaves the room under
@@ -509,7 +511,8 @@ The first release.
   prebuilt binaries for x86_64 Linux and Apple Silicon macOS on GitHub
   Releases, which `mise use -g github:kisepichu/mxt` installs.
 
-[Unreleased]: https://github.com/kisepichu/mxt/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/kisepichu/mxt/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/kisepichu/mxt/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/kisepichu/mxt/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/kisepichu/mxt/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/kisepichu/mxt/compare/v0.1.5...v0.1.6

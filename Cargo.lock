@@ -2998,7 +2998,7 @@ dependencies = [
 
 [[package]]
 name = "mxt"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "matrix-sdk",
  "mxt-core",
@@ -3015,7 +3015,7 @@ dependencies = [
 
 [[package]]
 name = "mxt-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "emojis",
  "nucleo-matcher",
@@ -3025,7 +3025,7 @@ dependencies = [
 
 [[package]]
 name = "mxt-matrix"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "futures-util",
  "image",
@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "mxt-tui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.23.1",
  "crossterm",
