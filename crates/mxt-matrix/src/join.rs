@@ -31,6 +31,7 @@ use crate::{
     adapter::report,
     bridges::{self, Bridge, RoomType},
     error::without_url,
+    matrix_to,
     rooms::bridged_dm_partner,
 };
 
@@ -87,9 +88,12 @@ enum Target {
 }
 
 /// A matrix.to link (to an event: its room), a user ID, or a room ID or
-/// alias, as ruma reads them.
+/// alias, as ruma reads them. A link that would make ruma panic
+/// (`matrix_to::is_safe`) is none of them.
 fn parse(target: &str) -> Option<Target> {
-    if let Ok(link) = MatrixToUri::parse(target) {
+    if matrix_to::is_safe(target)
+        && let Ok(link) = MatrixToUri::parse(target)
+    {
         let via = link.via().to_vec();
         return match link.id() {
             MatrixId::Room(id) => Some(Target::Room {

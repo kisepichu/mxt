@@ -14,6 +14,7 @@ mod client;
 mod error;
 mod html;
 mod join;
+mod matrix_to;
 mod media;
 mod recovery;
 mod rooms;

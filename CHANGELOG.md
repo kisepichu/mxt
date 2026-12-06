@@ -15,6 +15,14 @@ marked **Breaking:**.
   once; it said that the message was not loaded. When asking fails, the
   status line says `Could not look up the replied-to message: …`.
 
+### Fixed
+
+- A message with a malformed `matrix.to` link, such as
+  `https://matrix.to/#///x`, no longer stops mxt; the timeline shows the
+  link's text without the link. `:join` with such a link says that it is
+  not a valid target, as for other text that is not one, instead of
+  stopping mxt.
+
 ### Security
 
 - The `curve25519-dalek` crate, which end-to-end encryption uses through

@@ -1,11 +1,11 @@
 //! HTML message bodies (`formatted_body` in `org.matrix.custom.html`) to core
 //! rich text.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use matrix_sdk::ruma::{
     html::{
-        ElementData, Html, NodeData, NodeRef,
+        Attribute, ElementData, Html, NodeData, NodeRef,
         matrix::{AnchorUri, MatrixElement, MatrixElementData},
     },
     matrix_uri::MatrixId,
@@ -14,6 +14,8 @@ use mxt_core::{
     ids::UserId,
     rich::{Block, CodeRun, Inline, MentionTarget, RichText, Style},
 };
+
+use crate::matrix_to;
 
 /// Elements nested deeper than this are dropped, as the SDK's sanitizer drops
 /// them (the Matrix specification's limit). This also bounds the recursion.
@@ -119,7 +121,7 @@ impl Blocks {
         let MatrixElementData {
             element: kind,
             attrs,
-        } = element.to_matrix();
+        } = to_matrix(element);
         match kind {
             // The reply fallback: the timeline shows the reply preview instead.
             MatrixElement::MatrixReply => {}
@@ -377,7 +379,7 @@ impl Line {
 fn code_block(pre: &NodeRef, spoiler: bool, depth: usize) -> Block {
     let language = pre
         .children()
-        .find_map(|child| match child.as_element()?.to_matrix().element {
+        .find_map(|child| match to_matrix(child.as_element()?).element {
             MatrixElement::Code(code) => code.language.map(|language| language.to_string()),
             _ => None,
         });
@@ -404,7 +406,7 @@ fn code_runs(node: &NodeRef, spoiler: bool, depth: usize, runs: &mut Vec<CodeRun
         match child.data() {
             NodeData::Text(text) => push_run(runs, &text.borrow(), spoiler),
             NodeData::Element(element) if depth + 1 < MAX_DEPTH => {
-                match element.to_matrix().element {
+                match to_matrix(element).element {
                     MatrixElement::Br => push_run(runs, "\n", spoiler),
                     MatrixElement::Span(span) if span.spoiler.is_some() => {
                         code_runs(&child, true, depth + 1, runs);
@@ -443,6 +445,24 @@ fn mention(href: &AnchorUri) -> Option<MentionTarget> {
         MatrixId::RoomAlias(alias) => Some(MentionTarget::Room(alias.to_string())),
         _ => None,
     }
+}
+
+/// `element.to_matrix()` without an `href` that would make ruma panic
+/// (`matrix_to::is_safe`), so such an `<a>` renders as its text. Every
+/// element is read through this, never through `ElementData::to_matrix`.
+fn to_matrix(element: &ElementData) -> MatrixElementData {
+    let is_unsafe_href =
+        |attr: &Attribute| &*attr.name.local == "href" && !matrix_to::is_safe(&attr.value);
+    let attrs = element.attrs.borrow();
+    if !attrs.iter().any(is_unsafe_href) {
+        return element.to_matrix();
+    }
+    let safe = attrs.iter().filter(|attr| !is_unsafe_href(attr)).cloned();
+    ElementData {
+        name: element.name.clone(),
+        attrs: RefCell::new(safe.collect()),
+    }
+    .to_matrix()
 }
 
 fn attribute(element: &ElementData, name: &str) -> Option<String> {
@@ -811,6 +831,74 @@ mod tests {
                 link("this message", event, Style::default()),
             ])]
         );
+    }
+
+    #[test]
+    fn matrix_uris_to_users_and_rooms_are_mentions() {
+        let event = "matrix:roomid/abc:example.org/e/event?via=example.org";
+        assert_eq!(
+            blocks(&format!(
+                "<a href=\"matrix:u/alice:example.org?action=chat\">Alice</a> in \
+                 <a href=\"matrix:r/room:example.org\">a room</a> and \
+                 <a href=\"matrix:roomid/abc:example.org?via=example.org\">another</a>: \
+                 <a href=\"{event}\">this message</a>"
+            )),
+            vec![paragraph(vec![
+                mention("Alice", user("@alice:example.org")),
+                text(" in "),
+                mention("a room", MentionTarget::Room("#room:example.org".into())),
+                text(" and "),
+                mention("another", MentionTarget::Room("!abc:example.org".into())),
+                text(": "),
+                link("this message", event, Style::default()),
+            ])]
+        );
+    }
+
+    #[test]
+    fn malformed_matrix_to_links_are_their_text() {
+        // All but `#/x//` and `#///` make ruma-common 0.20.2 panic.
+        for href in [
+            "https://matrix.to/#///x",
+            "https://matrix.to/#/x//",
+            "https://matrix.to/#/!room:example.org//?via=example.org",
+            "https://matrix.to/#///",
+            "https://matrix.to/#/!room:example.org///",
+            "https://matrix.to/#/$event:example.org///",
+            "https://matrix.to/#/////",
+        ] {
+            // In a `<pre>`, as a child of it and deeper.
+            assert_eq!(
+                blocks(&format!(
+                    "<a href=\"{href}\">x</a><pre><a href=\"{href}\">y</a></pre>\
+                     <pre><code><a href=\"{href}\">z</a></code></pre>"
+                )),
+                vec![
+                    plain("x"),
+                    code(None, &[("y", false)]),
+                    code(None, &[("z", false)]),
+                ],
+                "{href}"
+            );
+        }
+    }
+
+    /// ruma's `MatrixUri::parse` puts a sigil before each identifier, so
+    /// empty ones do not make it panic.
+    #[test]
+    fn matrix_uris_with_empty_parts_keep_their_text() {
+        for href in [
+            "matrix:u//",
+            "matrix:///",
+            "matrix:roomid//e//",
+            "matrix:r/room:example.org/e/",
+        ] {
+            assert_eq!(
+                render_html(&format!("<a href=\"{href}\">x</a>")).to_plain(),
+                "x",
+                "{href}"
+            );
+        }
     }
 
     #[test]
