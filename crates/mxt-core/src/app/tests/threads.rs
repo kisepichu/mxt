@@ -212,8 +212,8 @@ fn locate(n: u32) -> Effect {
         event: event(n),
     })
 }
-/// The answer to `gd`'s question about `$<n>` in `room`.
-fn located(room: &str, n: u32, place: EventPlace) -> Msg {
+/// The answer to the question of `gd` or a link about `$<n>` in `room`.
+pub(super) fn located(room: &str, n: u32, place: EventPlace) -> Msg {
     Msg::EventLocated {
         room: id(room),
         event: event(n),

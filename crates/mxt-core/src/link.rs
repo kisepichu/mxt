@@ -32,9 +32,18 @@ use crate::ids::{EventId, RoomId, UserId};
 use discord::DiscordMessage;
 
 /// What a matrix.to link starts with, exactly.
-const MATRIX_TO: &str = "https://matrix.to/#/";
+pub(crate) const MATRIX_TO: &str = "https://matrix.to/#/";
 /// What a Matrix URI starts with, in any case.
 const MATRIX_SCHEME: &str = "matrix:";
+
+/// `url` after its `matrix:` scheme, written in any case; `None` when it
+/// does not start with one.
+pub(crate) fn strip_matrix_scheme(url: &str) -> Option<&str> {
+    let scheme = url.get(..MATRIX_SCHEME.len())?;
+    scheme
+        .eq_ignore_ascii_case(MATRIX_SCHEME)
+        .then(|| &url[MATRIX_SCHEME.len()..])
+}
 
 /// A link as `message.open` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,11 +126,7 @@ fn matrix_to(url: &str) -> Option<MatrixLink> {
 /// (ruma's `MatrixUri::parse` and `MatrixId::parse_with_type`). A leading
 /// and a trailing `/` of the path are dropped as ruma drops them.
 fn matrix_uri(url: &str) -> Option<MatrixLink> {
-    let scheme = url.get(..MATRIX_SCHEME.len())?;
-    if !scheme.eq_ignore_ascii_case(MATRIX_SCHEME) {
-        return None;
-    }
-    let rest = &url[MATRIX_SCHEME.len()..];
+    let rest = strip_matrix_scheme(url)?;
     if rest.starts_with("//") {
         return None;
     }

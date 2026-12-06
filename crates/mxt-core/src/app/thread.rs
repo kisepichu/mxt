@@ -109,9 +109,10 @@ impl App {
     }
 
     /// Shows `timeline` of the open room without recording a jump, as going
-    /// to a jump list entry and `gd`'s answer do: opens its thread in place
-    /// of the main timeline or of another thread, keeps it when it is the
-    /// one shown, or closes an open thread for the main timeline.
+    /// to a jump list entry and the answer to `gd` or a link do: opens its
+    /// thread in place of the main timeline or of another thread, keeps it
+    /// when it is the one shown, or closes an open thread for the main
+    /// timeline.
     pub(super) fn show_timeline(&mut self, timeline: &TimelineId, effects: &mut Vec<Effect>) {
         let shown = self.thread.as_ref().map(|open| &open.root);
         if timeline.thread.as_ref() == shown {

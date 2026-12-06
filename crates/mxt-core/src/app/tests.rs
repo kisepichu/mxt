@@ -14,6 +14,7 @@ mod files;
 mod history;
 mod join;
 mod jumps;
+mod links;
 mod previews;
 mod room_actions;
 mod search;

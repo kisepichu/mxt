@@ -278,7 +278,8 @@ that arrives.
 ## Opening files and links
 
 `gx` runs `files.opener` (`xdg-open` on Linux, `open` on macOS) with the
-downloaded file's path or the link. It runs on the machine mxt runs on: over
-SSH, that is the remote machine. On WSL, `opener = ["wslview"]` opens them
-in Windows. The external editor (`<C-x><C-e>`) is `$VISUAL` or `$EDITOR`;
+downloaded file's path, or with a link that mxt does not open itself (see
+[Links](keys.md#links)). It runs on the machine mxt runs on: over SSH, that
+is the remote machine. On WSL, `opener = ["wslview"]` opens them in
+Windows. The external editor (`<C-x><C-e>`) is `$VISUAL` or `$EDITOR`;
 mxt hands it the terminal while it runs.

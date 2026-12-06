@@ -18,14 +18,14 @@ mxt 0.1.2 did nothing. The leader and the longer bindings work as before.
 - The room list is in the order of `ui.room_list.sort`, by latest activity
   unless it says otherwise (see [Sort keys](configuration.md#sort-keys)).
   Opening a room, with `<CR>` or any other way of opening it (`]u`, `[u`,
-  the room picker, `:open`, `:join`, the jump list), puts the cursor on
-  it; opening the room that is already open only moves the focus to its
-  timeline, and the cursor stays where it is. The first time the opened
-  room then moves in the list because of a change to it, while the cursor
-  is still on it (it sorts as read as it opens, you read it, a message
-  arrives in it, it is renamed), the cursor goes to the room that came
-  right after it, or to the room before it if it was the last, as in a
-  mail inbox: with
+  the room picker, `:open`, `:join`, `gx` on a link, the jump list), puts
+  the cursor on it; opening the room that is already open only moves the
+  focus to its timeline, and the cursor stays where it is. The first time
+  the opened room then moves in the list because of a change to it, while
+  the cursor is still on it (it sorts as read as it opens, you read it, a
+  message arrives in it, it is renamed), the cursor goes to the room that
+  came right after it, or to the room before it if it was the last, as in
+  a mail inbox: with
   `sort = "mentions, notify, unread, read"`, `<CR>` or `]u` opens the top
   room, it drops out of its group, and the cursor is on the next one; with
   `sort = "read"`, `<CR>` on an unread room leaves it in place, reading it
@@ -101,7 +101,7 @@ once the pane shows the newest message, as moving down to it does.
 | `COMMAND` | the `:` command line or a `/` search line is open | the `command_line` table, then [line editing](#line-editing) |
 | `PICKER` | a picker is open | the `picker` table, then [line editing](#line-editing) of the query |
 | `VIEW NORMAL`, `VIEW INSERT`, `VIEW VISUAL`, `VIEW SEARCH` | the message view, or `:help`, `:map` or `:messages` in it, is open; the mode of its editor | the `message_view` table in normal and visual mode, then the editor |
-| `CONFIRM` | an action asks first, as `dd` does, or `:join` before it creates a direct message | `y` confirms, any other key cancels |
+| `CONFIRM` | an action asks first, as `dd` does, `:join` before it creates a direct message, or `gx` before it joins a room that a link names | `y` confirms, any other key cancels |
 | `SECRET` | `:recover` asks for the recovery key; the status line shows `Recovery key:` and a `*` for each character, with the cursor among them | [line editing](#line-editing) and a paste's first line; `<CR>` submits, `<Esc>` cancels; no keymap |
 
 In `NORMAL`, the room list and the timeline have no character cursor: the
@@ -243,7 +243,7 @@ only the current match, while you type it.
 | `yy` | `message.yank` | copy the message's text |
 | `+` | `message.react` | react with the emoji picker, which lists the reactions under the message first: one of them toggles its own key (removes yours from it, or joins it); a typed emoji or any other entry removes your reaction with that emoji, or adds it |
 | `g1` … `g9` | `message.react` with `index = 1` … `9` | toggle the first … ninth reaction shown under the message: join it, or remove yours from it |
-| `gx` | `message.open` | open the link, or download and open the attachment |
+| `gx` | `message.open` | open the link, Matrix and bridged Discord links in mxt (see [Links](#links)), or download and open the attachment |
 | `gd` | `message.goto_reply` | go to the message this one replies to, loading older messages until it arrives |
 | `R` | `message.resend` | send a message marked `failed` again |
 | `t` | `thread.open` | show the message's thread in place of the timeline (see [Threads](#threads)) |
@@ -286,6 +286,56 @@ are the timeline's only.
 `normal`, so if your configuration binds one of them in
 `[keymap.normal]`, write that binding in `[keymap.timeline]` too to keep
 it in the timeline.
+
+### Links
+
+`gx` opens these links in mxt instead of handing them to `files.opener`:
+
+- matrix.to links (`https://matrix.to/#/…`) to rooms, users and messages,
+  and `matrix:` links to messages;
+- room mentions (`#general`), but only in a message without another
+  link, so `#general see https://x.com` opens the link;
+- links to Discord messages
+  (`https://discord.com/channels/<guild>/<channel>/<message>`, also on
+  `discordapp.com`, `ptb.` and `canary.`, and with `@me` for direct
+  messages) whose channel mautrix-discord bridges into a room you are in.
+
+User mentions never open anything: `@alice` alone has nothing to open,
+and `@alice see https://x.com` opens the link. `:join @name:server` opens
+your direct message with someone.
+
+A link to a room you are in opens it, and a link to a message then puts
+the cursor on the message, in the thread that holds it when it is in
+one, loading older messages until it arrives: the status line says
+`Loading older messages…` meanwhile, and any key stops the wait. When the
+oldest message there loads without it, or your homeserver does not give
+it, the status line says `The linked message is not loaded`; when asking
+your homeserver where it is fails, `Could not look up the linked message:
+…`. A link to the open room without a message only focuses the timeline.
+
+For a room you are not in, mxt looks it up (`Looking up
+#name:server…`), then asks `Join <room>? (y/n)`: only `y` joins, and the
+room opens as after `:join`; any other key cancels, and nothing is
+joined. A key you press before the question appears means no question. A
+link is chosen by whoever sent it, so it never joins on one key, while
+`:join` of the same link joins at once. A link to a user, a matrix.to URL
+written out in the message rather than a mention, opens your direct
+message with them as `:join @name:server` does, asking before it accepts
+their invite or creates one.
+
+A Discord message link opens the bridged room, shows its timeline
+(closing a thread) and puts the cursor on the first part of the message,
+its text before its attachments, found by the time in the message ID,
+loading older messages as above. Messages you sent from Matrix through
+the bridge keep their Matrix time and are not found: the status line says
+`The linked message is not loaded`.
+
+Each link mxt opens is one jump: `<C-o>` goes back to where you pressed
+`gx` (see [The jump list](#the-jump-list)). Everything else goes to
+`files.opener`, and the status line shows `Opening <url>`: other `http://`
+and `https://` links, matrix.to links mxt cannot read, and Discord links
+to channels without a bridged room here, to messages in Discord threads
+and to channels alone.
 
 ### `thread`
 
@@ -479,7 +529,8 @@ jumps:
 - opening a thread with `t` or `<CR>`, and closing it with `q` or `<Esc>`;
 - `gg` and `G` in the timeline;
 - a search in the timeline with `/`, `n` or `N`;
-- `gd`.
+- `gd`;
+- `gx` on a link mxt opens itself (see [Links](#links)).
 
 `j`, `k`, `<C-d>` and `<C-u>` are not jumps, nor are a search or `gg` in
 the room list. Before each jump the list notes the room, the thread while
@@ -595,7 +646,8 @@ and the status line says `Created a direct message` when it opens; any
 other key cancels, and nothing is created. A key you press before the
 question would appear means no question: the status line says `No direct
 message found; :join again to create one`. Opening an existing direct
-message and joining a room by its alias, ID or link never ask.
+message and joining a room by its alias, ID or link with `:join` never
+ask; `gx` on a link asks before it joins (see [Links](#links)).
 
 ## The editors
 

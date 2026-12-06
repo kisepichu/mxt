@@ -10,7 +10,7 @@ const C: &str = "!c:example.org";
 fn ui(effect: UiEffect) -> Effect {
     Effect::Ui(effect)
 }
-fn matrix(effect: MatrixEffect) -> Effect {
+pub(super) fn matrix(effect: MatrixEffect) -> Effect {
     Effect::Matrix(effect)
 }
 /// Message `n` with `content`.
@@ -28,7 +28,7 @@ fn unsent(mut entry: TimelineEntry, txn: &str) -> TimelineEntry {
     }
     entry
 }
-fn image(n: u32) -> TimelineEntry {
+pub(super) fn image(n: u32) -> TimelineEntry {
     with_content(
         n,
         MessageContent::Image {
@@ -49,34 +49,34 @@ fn file(n: u32) -> TimelineEntry {
     )
 }
 /// A text message of `blocks`.
-fn rich(n: u32, blocks: Vec<Block>) -> TimelineEntry {
+pub(super) fn rich(n: u32, blocks: Vec<Block>) -> TimelineEntry {
     let rich = RichText { blocks };
     let body = rich.to_plain();
     with_content(n, MessageContent::Text { body, rich })
 }
-fn text(text: &str) -> Inline {
+pub(super) fn text(text: &str) -> Inline {
     Inline::Text {
         text: text.into(),
         style: Style::default(),
     }
 }
-fn link(text: &str, url: &str) -> Inline {
+pub(super) fn link(text: &str, url: &str) -> Inline {
     Inline::Link {
         text: text.into(),
         url: url.into(),
         style: Style::default(),
     }
 }
-fn gx(app: &mut App) -> Vec<Effect> {
+pub(super) fn gx(app: &mut App) -> Vec<Effect> {
     no_timers(keys(app, "gx"))
 }
 fn download(item: ItemRef) -> Effect {
     matrix(MatrixEffect::Download { room: id(C), item })
 }
-fn open_url(url: &str) -> Effect {
+pub(super) fn open_url(url: &str) -> Effect {
     ui(UiEffect::OpenUrl(url.into()))
 }
-fn link_item(url: &str) -> PickerItem {
+pub(super) fn link_item(url: &str) -> PickerItem {
     PickerItem {
         label: url.into(),
         badge: None,
@@ -84,7 +84,7 @@ fn link_item(url: &str) -> PickerItem {
     }
 }
 /// The status, which must be Info.
-fn info(app: &App) -> Option<&str> {
+pub(super) fn info(app: &App) -> Option<&str> {
     assert_eq!(
         app.status().map(|status| status.kind),
         Some(StatusKind::Info)
@@ -260,7 +260,7 @@ fn gx_on_several_links_picks_one_of_their_urls() {
 }
 
 #[test]
-fn gx_offers_only_http_and_https_links() {
+fn gx_offers_only_web_links_and_the_matrix_links_mxt_reads() {
     let docs = "https://example.org/docs";
     let mut app = opened();
     reset(
@@ -270,14 +270,24 @@ fn gx_offers_only_http_and_https_links() {
                 1,
                 vec![Block::Paragraph(vec![
                     link("mail", "mailto:alice@example.org"),
+                    text(" or "),
+                    link("the room", "matrix:roomid/b:example.org"),
+                ])],
+            ),
+            rich(
+                2,
+                vec![Block::Paragraph(vec![
+                    link("mail", "mailto:alice@example.org"),
                     text(", "),
-                    link("the room", "matrix:r/room:example.org"),
+                    // A `matrix:` URI with an authority, which mxt does
+                    // not read.
+                    link("the room", "matrix://example.org/r/room:example.org"),
                     text(", "),
                     link("files", "ftp://example.org/pub"),
                 ])],
             ),
             rich(
-                2,
+                3,
                 vec![Block::Paragraph(vec![
                     link("mail", "mailto:alice@example.org"),
                     text(" or read "),
@@ -293,6 +303,16 @@ fn gx_offers_only_http_and_https_links() {
     assert_eq!(gx(&mut app), vec![]);
     assert!(app.picker().is_none());
     assert_eq!(status(&app), Some("Nothing to open"));
+    // The only `matrix:` link that mxt reads opens its room in mxt.
+    keys(&mut app, "k");
+    assert_eq!(
+        gx(&mut app),
+        vec![
+            matrix(MatrixEffect::UnsubscribeTimeline(id(C))),
+            matrix(MatrixEffect::SubscribeTimeline(id("!b:example.org"))),
+        ]
+    );
+    assert!(app.picker().is_none());
 }
 
 #[test]

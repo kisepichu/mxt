@@ -13,6 +13,24 @@ marked **Breaking:**.
 - `:join` also takes `matrix:` URIs (`matrix:r/mxt:example.org`,
   `matrix:roomid/…`, `matrix:u/alice:example.org`), with their `via`
   servers, as it takes matrix.to links.
+- `gx` opens links to Matrix rooms, users and messages inside mxt
+  (matrix.to links, and `matrix:` links to messages), so matrix.to links
+  no longer go to `files.opener` (the browser). Each open is one jump
+  that `<C-o>` goes back from: a room you are in opens, with the cursor
+  on the linked message after loading older messages (`The linked
+  message is not loaded` when the room's start comes first); for a room
+  you are not in, mxt asks `Join <room>? (y/n)`, and only `y` joins; a
+  link to a user written out as a URL opens your direct message with
+  them, asking before it accepts their invite or creates one. A message
+  whose only targets are room mentions (`#general`) opens them the same
+  way, and a room mention beside a link leaves `gx` opening the link at
+  once; user mentions (`@alice`) never open anything. Links to Discord
+  messages (`https://discord.com/channels/<guild>/<channel>/<message>`,
+  also `discordapp.com`, `ptb.`, `canary.` and `@me`) open the room that
+  mautrix-discord bridges that channel to and find the message by its
+  time; links to channels without a bridged room here and to Discord
+  threads still go to `files.opener`, and messages you sent from Matrix
+  are not found. Every other link goes to `files.opener` as before.
 
 ### Changed
 

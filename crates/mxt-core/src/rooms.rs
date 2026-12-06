@@ -1,10 +1,11 @@
 //! The room list: joined rooms in display order, room filters and the
 //! resolution of `room.open` targets.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 use crate::fuzzy;
 use crate::ids::{RoomId, Timestamp};
+use crate::link::discord::DiscordMessage;
 use crate::room::{NotificationMode, RoomName, RoomSummary, UnreadCounts};
 
 /// One key of the room list's order (design, "Room list"). Each decides
@@ -323,6 +324,30 @@ impl RoomList {
 
     pub fn is_empty(&self) -> bool {
         self.rooms.is_empty()
+    }
+
+    /// The index of the room that bridges the channel of a link to a
+    /// Discord message (design, "Discord message links"): one of its
+    /// bridged channels has mautrix-discord's protocol and the link's
+    /// channel. Among several, a room whose such channel has the link's
+    /// guild as its network comes first, then the latest activity (none
+    /// last), then list order.
+    pub fn bridged_room(&self, message: &DiscordMessage) -> Option<usize> {
+        self.rooms
+            .iter()
+            .enumerate()
+            .filter_map(|(index, room)| {
+                let mut channels = room
+                    .bridged
+                    .iter()
+                    .filter(|channel| message.is_bridged_by(channel))
+                    .peekable();
+                channels.peek()?;
+                let guild = channels.any(|channel| message.same_network(channel));
+                Some((index, guild, room.latest_activity))
+            })
+            .min_by_key(|&(_, guild, latest)| (Reverse(guild), Reverse(latest)))
+            .map(|(index, ..)| index)
     }
 
     /// Sets the room's notification mode in place (design, "Notification
