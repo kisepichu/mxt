@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::jumps::AfterGone;
+use super::jumps::{AfterGone, Jump, LOADING, Sought, WaitTarget};
 use super::{App, Confirm, EventLookup, Focus, Motion, StatusKind, View};
 use crate::effect::{Effect, MatrixEffect, UiEffect, ViewContent};
 use crate::ids::{EventId, RoomId, TimelineId, Timestamp, UserId};
@@ -59,6 +59,16 @@ enum Pagination {
     InFlight,
     /// The timeline's start is loaded.
     ReachedStart,
+}
+
+/// Where a wait's target is in a timeline (see [`Timeline::find`]).
+pub(super) enum Found {
+    /// At this index of the entries.
+    At(usize),
+    /// Not loaded yet: older messages may bring it.
+    NotYet,
+    /// Not there, and older messages will not bring it.
+    Absent,
 }
 
 impl Timeline {
@@ -156,6 +166,43 @@ impl Timeline {
             as_item(entry)
                 .is_some_and(|item| matches!(&item.id, ItemRef::Remote(id) if id == event))
         })
+    }
+
+    /// Where `target` is (design, "Jump list"). An event: at its item, else
+    /// not loaded yet. A time `T`: once the oldest remote item is older than
+    /// `T`, at the first remote item sent exactly at `T`, else absent; until
+    /// then not loaded yet, since a page boundary may split the parts of one
+    /// bridged message, which share its time. Local echoes and the entries
+    /// that are no items never count.
+    pub(super) fn find(&self, target: &WaitTarget) -> Found {
+        match target {
+            WaitTarget::Event(event) => self.event_position(event).map_or(Found::NotYet, Found::At),
+            WaitTarget::Time(time) => match self.remote_items().next() {
+                Some((_, oldest)) if oldest.timestamp < *time => {
+                    self.first_remote_at(*time).map_or(Found::Absent, Found::At)
+                }
+                _ => Found::NotYet,
+            },
+        }
+    }
+
+    /// The first remote item sent at `time`.
+    pub(super) fn first_remote_at(&self, time: Timestamp) -> Option<usize> {
+        self.remote_items()
+            .find(|(_, item)| item.timestamp == time)
+            .map(|(index, _)| index)
+    }
+
+    /// The remote items, oldest first, with their indices.
+    fn remote_items(&self) -> impl Iterator<Item = (usize, &TimelineItem)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                as_item(entry)
+                    .filter(|item| matches!(item.id, ItemRef::Remote(_)))
+                    .map(|item| (index, item))
+            })
     }
 
     /// The remote item of `event`.
@@ -608,11 +655,12 @@ impl App {
     /// what belongs to the previous one: its open thread, which it
     /// unsubscribes, its viewport, which must not count for the new room's
     /// entries before the new room is drawn, the wait for a jump's message
-    /// and `gd`'s question, the previews it wants (those in flight keep
-    /// their slots until answered), a message view (a help view stays), the
-    /// picker, a confirmation, the focus and mention menu of its composer,
-    /// and the search highlight, which the next search shows again. Runs
-    /// while the previous room is still the open one.
+    /// and `gd`'s question, with the loading status they show, the previews
+    /// it wants (those in flight keep their slots until answered), a message
+    /// view (a help view stays), the picker, a confirmation, the focus and
+    /// mention menu of its composer, and the search highlight, which the
+    /// next search shows again. Runs while the previous room is still the
+    /// open one.
     pub(super) fn reset_timeline(&mut self, effects: &mut Vec<Effect>) {
         if let (Some(open), Some(room)) = (self.thread.take(), &self.open_room) {
             effects.push(Effect::Matrix(MatrixEffect::UnsubscribeThread {
@@ -622,8 +670,10 @@ impl App {
         }
         self.timeline = Timeline::default();
         self.timeline_viewport = None;
-        self.jump_wait = None;
-        self.event_lookup = None;
+        self.end_jump_wait();
+        if self.event_lookup.take().is_some() {
+            self.clear_loading(LOADING);
+        }
         self.drop_wanted_previews();
         self.highlight = None;
         if matches!(self.view, Some(View::Message(_))) {
@@ -644,12 +694,9 @@ impl App {
         }
     }
 
-    /// `message.goto_reply` (design, "Threads"): the cursor moves to the
-    /// replied-to message if the shown timeline holds it. In a thread, it
-    /// then looks in the main timeline kept aside, and goes there, closing
-    /// the thread as going to a jump list entry without a thread does.
-    /// Otherwise it asks the adapter where the message is, keeping the
-    /// position to record (see [`App::event_located`]).
+    /// `message.goto_reply` (design, "Going to the replied-to message"):
+    /// goes to the message that the item under the cursor replies to, with
+    /// the position its jump records taken now (see [`App::go_to_event`]).
     pub(super) fn goto_reply(&mut self, effects: &mut Vec<Effect>) {
         let Some(item) = self.timeline.cursor_item() else {
             return;
@@ -658,8 +705,27 @@ impl App {
             return self.set_status(StatusKind::Error, "The message is not a reply");
         };
         let event = reply.event.clone();
+        let jump = self.position();
+        self.go_to_event(event, Sought::Reply, jump, effects);
+    }
+
+    /// Goes to `event` of the open room and records `jump`, a position the
+    /// caller took before anything moved (`None` when a room switch has
+    /// recorded the jump). The cursor goes onto the message when the shown
+    /// timeline holds it. From a thread, when the main timeline kept aside
+    /// holds it, the thread closes as going to a jump list entry without a
+    /// thread does. Otherwise the adapter is asked where it is, with
+    /// `Loading older messages…` from then on, and the answer goes on (see
+    /// [`App::event_located`]).
+    pub(super) fn go_to_event(
+        &mut self,
+        event: EventId,
+        sought: Sought,
+        jump: Option<Jump>,
+        effects: &mut Vec<Effect>,
+    ) {
         if let Some(index) = self.timeline.event_position(&event) {
-            self.record_jump();
+            self.record_position(jump);
             return self.place_timeline_cursor(index, effects);
         }
         if self
@@ -667,29 +733,34 @@ impl App {
             .as_ref()
             .is_some_and(|open| open.main.event_position(&event).is_some())
         {
-            self.record_jump();
+            self.record_position(jump);
             self.leave_thread(effects);
-            return self.place_or_wait(event, AfterGone::Follow, effects);
+            let target = WaitTarget::Event(event);
+            return self.place_or_wait(target, AfterGone::NotLoaded(sought), effects);
         }
         let Some(room) = self.open_room.clone() else {
             return;
         };
+        self.set_status(StatusKind::Info, LOADING);
         self.event_lookup = Some(EventLookup {
             room: room.clone(),
             event: event.clone(),
-            jump: self.position(),
+            sought,
+            jump,
         });
         effects.push(Effect::Matrix(MatrixEffect::LocateEvent { room, event }));
     }
 
-    /// `Msg::EventLocated`, for `gd`'s question while it holds: in a thread
-    /// other than the shown one, `gd` records its jump, the position taken
-    /// when it was pressed (a message that arrived since may have moved a
-    /// cursor that follows the newest message), and goes to the message
-    /// there, as going to a jump list entry does, loading the thread's
-    /// older replies until it arrives. In no thread, in the shown one, or
-    /// where the main timeline never shows it, the message is not loaded:
-    /// `gd` loads nothing in the timeline it is used in.
+    /// `Msg::EventLocated`, for the question of [`App::go_to_event`] while
+    /// it holds. Unless the homeserver does not give the message or the
+    /// main timeline never shows it (`Unknown`: not loaded, no jump), the
+    /// jump is recorded, the position taken when the key was pressed (a
+    /// message that arrived since may have moved a cursor that follows the
+    /// newest message), and the timeline that holds the message is shown
+    /// as going to a jump list entry shows it: its thread, in place of the
+    /// main timeline or of another thread, or the main timeline, closing a
+    /// thread. Older messages load there until the message arrives; when
+    /// the timeline's start loads without it, it is not loaded.
     pub(super) fn event_located(
         &mut self,
         room: &RoomId,
@@ -700,38 +771,35 @@ impl App {
         let Some(lookup) = self.take_event_lookup(room, event) else {
             return;
         };
-        match place {
-            EventPlace::Thread(root)
-                if self.thread.as_ref().is_none_or(|open| open.root != root) =>
-            {
-                if let Some(jump) = lookup.jump {
-                    self.record_position(jump);
-                }
-                let thread = TimelineId {
-                    room: room.clone(),
-                    thread: Some(root),
-                };
-                self.show_timeline(&thread, effects);
-                self.place_or_wait(event.clone(), AfterGone::Follow, effects);
+        let thread = match place {
+            EventPlace::Thread(root) => Some(root),
+            EventPlace::Main => None,
+            EventPlace::Unknown => {
+                return self.set_status(StatusKind::Error, lookup.sought.not_loaded());
             }
-            EventPlace::Thread(_) | EventPlace::Main | EventPlace::Unknown => {
-                self.set_status(StatusKind::Error, "The replied-to message is not loaded");
-            }
-        }
+        };
+        self.record_position(lookup.jump);
+        let timeline = TimelineId {
+            room: room.clone(),
+            thread,
+        };
+        self.show_timeline(&timeline, effects);
+        let target = WaitTarget::Event(event.clone());
+        self.place_or_wait(target, AfterGone::NotLoaded(lookup.sought), effects);
     }
 
-    /// `Msg::LocateFailed`, for `gd`'s question while it holds: where the
-    /// message is stays unknown, so nothing moves and no jump is recorded.
+    /// `Msg::LocateFailed`, for the question of [`App::go_to_event`] while
+    /// it holds: where the message is stays unknown, so nothing moves or
+    /// loads, and no jump is recorded.
     pub(super) fn locate_failed(&mut self, room: &RoomId, event: &EventId, error: &str) {
-        if self.take_event_lookup(room, event).is_some() {
-            self.set_status(
-                StatusKind::Error,
-                format!("Could not look up the replied-to message: {error}"),
-            );
+        if let Some(lookup) = self.take_event_lookup(room, event) {
+            let failed = lookup.sought.lookup_failed();
+            self.set_status(StatusKind::Error, format!("{failed}: {error}"));
         }
     }
 
-    /// `gd`'s question, taken when an answer is for its room and event.
+    /// The question of [`App::go_to_event`], taken when an answer is for
+    /// its room and event.
     fn take_event_lookup(&mut self, room: &RoomId, event: &EventId) -> Option<EventLookup> {
         self.event_lookup
             .take_if(|lookup| lookup.room == *room && lookup.event == *event)
