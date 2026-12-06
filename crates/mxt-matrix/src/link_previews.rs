@@ -42,11 +42,13 @@ struct Edit {
     new_content: Option<Keys>,
 }
 
-/// An entry that shows: its preview, and its image's info and source for
-/// `media::fetch_preview`.
-struct Read {
+/// An entry that shows: the entry, its preview, and its image's source for
+/// `media::fetch_preview`; [`image_in`] reads the image's info from the
+/// entry only for the preview it fetches.
+struct Read<'a> {
+    entry: &'a Map<String, Value>,
     preview: LinkPreview,
-    source: Option<(ImageInfo, MediaSource)>,
+    source: Option<MediaSource>,
 }
 
 /// The link previews of `event` that show, in its order; none for a local
@@ -80,13 +82,11 @@ fn previews_in(keys: Option<Keys>) -> Vec<LinkPreview> {
 }
 
 fn image_in(keys: Option<Keys>, index: usize, image: &str) -> Option<(ImageInfo, MediaSource)> {
-    let read = reads(&keys?).nth(index)?;
+    let keys = keys?;
+    let read = reads(&keys).nth(index)?;
     let shown = read.preview.image?;
-    if shown.url == image {
-        read.source
-    } else {
-        None
-    }
+    let source = read.source.filter(|_| shown.url == image)?;
+    Some((image_info(read.entry, shown.dimensions), source))
 }
 
 /// The preview keys of the content the SDK shows: with `edit`, the JSON of
@@ -105,7 +105,7 @@ fn keys(
     }
 }
 
-fn reads(keys: &Keys) -> impl Iterator<Item = Read> + '_ {
+fn reads(keys: &Keys) -> impl Iterator<Item = Read<'_>> {
     entries(keys).iter().filter_map(read)
 }
 
@@ -126,7 +126,7 @@ fn entries(keys: &Keys) -> &[Value] {
 /// [`image_source`]). A field of another type counts as absent, and so does
 /// a blank title or description. An entry with only its matched URL asks
 /// the receiver to fetch the preview, which mxt never does.
-fn read(entry: &Value) -> Option<Read> {
+fn read(entry: &Value) -> Option<Read<'_>> {
     let entry = entry.as_object()?;
     let url = ["matrix:matched_url", "matched_url"]
         .into_iter()
@@ -141,16 +141,15 @@ fn read(entry: &Value) -> Option<Read> {
     if title.is_none() && description.is_none() && source.is_none() {
         return None;
     }
-    let dimensions = dimensions(entry);
     let image = source.as_ref().map(|source| LinkImage {
         url: match source {
             MediaSource::Plain(uri) => uri.to_string(),
             MediaSource::Encrypted(file) => file.url.to_string(),
         },
-        dimensions,
+        dimensions: dimensions(entry),
     });
-    let source = source.map(|source| (image_info(entry, dimensions), source));
     Some(Read {
+        entry,
         preview: LinkPreview {
             url: url.to_owned(),
             title,
@@ -464,6 +463,55 @@ mod tests {
         assert_eq!(dimensions(json!(640), json!(-480)), None);
         assert_eq!(dimensions(json!(640), json!(4_294_967_296_u64)), None);
         assert_eq!(dimensions(json!(640), Value::Null), None);
+    }
+
+    #[test]
+    fn a_size_above_2_53_minus_1_negative_or_a_float_is_no_size() {
+        let size = |size: Value| {
+            let mut entry = discord();
+            entry["matrix:image:size"] = size;
+            let content = text("com.beeper.linkpreviews", json!([entry]));
+            let (info, _) = image_of(content, 0, IMAGE).expect("the image stays");
+            info.size
+        };
+        assert_eq!(size(json!(9_007_199_254_740_991_u64)), Some(UInt::MAX));
+        assert_eq!(size(json!(9_007_199_254_740_992_u64)), None);
+        assert_eq!(size(json!(-1)), None);
+        assert_eq!(size(json!(4096.0)), None);
+        assert_eq!(size(json!(4096.5)), None);
+    }
+
+    #[test]
+    fn a_malformed_encrypted_file_beside_og_image_gives_the_plain_image() {
+        let malformed = |change: fn(&mut Map<String, Value>)| {
+            let mut file = encrypted(SECRET);
+            change(file.as_object_mut().unwrap());
+            file
+        };
+        let files = [
+            malformed(|file| drop(file.remove("key"))),
+            malformed(|file| file["key"]["k"] = json!("AAAA")),
+            malformed(|file| drop(file.remove("hashes"))),
+        ];
+        for file in files {
+            for key in ["matrix:image:encrypted", "beeper:image:encryption"] {
+                let mut entry = discord();
+                entry[key] = file.clone();
+                let content = text("com.beeper.linkpreviews", json!([entry]));
+                assert_eq!(
+                    previews(content.clone()),
+                    vec![preview(Some("A title"), Some("A description"), Some(IMAGE))],
+                    "{key}: {file}"
+                );
+                assert!(
+                    matches!(
+                        image_of(content, 0, IMAGE),
+                        Some((_, MediaSource::Plain(uri))) if uri.as_str() == IMAGE
+                    ),
+                    "{key}: {file}"
+                );
+            }
+        }
     }
 
     #[test]

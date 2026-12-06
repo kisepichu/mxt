@@ -1,8 +1,8 @@
 //! Link previews against the mock homeserver (design, "Link previews" in
-//! "Matrix adapter"): the items of messages that carry them, as the room
-//! opens and as edits and redactions change them, none for a sticker or
-//! with `ui.timeline.link_previews = "off"`, and `FetchPreview` of a link
-//! preview's image.
+//! "Matrix adapter"): the items of messages that carry them, image and file
+//! messages among them, as the room opens and as edits and redactions
+//! change them, none for a sticker or with `ui.timeline.link_previews =
+//! "off"`, and `FetchPreview` of a link preview's image.
 
 use matrix_sdk::ruma::{
     events::{AnySyncTimelineEvent, room::EncryptedFile},
@@ -168,6 +168,39 @@ async fn a_sticker_carries_none() {
     let item = item(&adapter.core.entries, &sticker).unwrap();
     assert!(matches!(item.content, MessageContent::Sticker { .. }));
     assert_eq!(item.link_previews, vec![]);
+}
+
+/// The design reads the previews of every `m.room.message`, whatever its
+/// `msgtype` (MSC4095 allows them on every one): an image item lays out its
+/// own image and then its link previews'.
+#[tokio::test]
+async fn image_and_file_messages_carry_their_link_previews() {
+    let mut adapter = Adapter::start().await;
+    let content = json!({
+        "msgtype": "m.image",
+        "body": "cat.png",
+        "info": { "w": 256, "h": 256, "mimetype": "image/png", "size": 2048 },
+        "url": "mxc://example.org/cat",
+        "com.beeper.linkpreviews": [embed()],
+    });
+    let image = event("image", "m.room.message", content);
+    let image = adapter.sync_event("image", image).await;
+    let shown = item(&adapter.core.entries, &image).unwrap();
+    assert!(matches!(shown.content, MessageContent::Image { .. }));
+    assert_eq!(shown.link_previews, vec![embedded(IMAGE)]);
+
+    let content = json!({
+        "msgtype": "m.file",
+        "body": "notes.txt",
+        "info": { "mimetype": "text/plain", "size": 5 },
+        "url": "mxc://example.org/notes",
+        "com.beeper.linkpreviews": [embed()],
+    });
+    let file = event("file", "m.room.message", content);
+    let file = adapter.sync_event("file", file).await;
+    let shown = item(&adapter.core.entries, &file).unwrap();
+    assert!(matches!(shown.content, MessageContent::File { .. }));
+    assert_eq!(shown.link_previews, vec![embedded(IMAGE)]);
 }
 
 #[tokio::test]
