@@ -39,8 +39,9 @@ pub enum SyncState {
     Retrying,
 }
 
-/// How the user is in the room a `MatrixEffect::Join` or
-/// `MatrixEffect::CreateDm` answered with.
+/// How the user is in the room a `MatrixEffect::Join`,
+/// `MatrixEffect::CreateDm` or `MatrixEffect::FindRoom` (only `Already`)
+/// answered with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinedHow {
     /// The user was in the room before.

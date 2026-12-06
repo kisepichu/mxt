@@ -851,6 +851,35 @@ async fn find_room_of_a_room_not_joined_sends_no_request() {
 }
 
 #[tokio::test]
+async fn find_room_of_an_alias_of_an_invited_room_answers_the_invite() {
+    let mut adapter = Adapter::without_rooms().await;
+    let invited = "!invited:example.org";
+    let invite = invite(invited, "@carol:other.example", false);
+    adapter.server.sync_room(&adapter.client, invite).await;
+    adapter
+        .server
+        .mock_room_directory_resolve_alias()
+        .for_alias("#invited:example.org")
+        .ok(invited, vec!["other.example".to_owned()])
+        .expect(1)
+        .mount()
+        .await;
+    adapter
+        .server
+        .mock_room_join(&room_id(invited))
+        .ok()
+        .expect(0)
+        .mount()
+        .await;
+    adapter.mock_join(invited, 0).await;
+    let link = "https://matrix.to/#/%23invited%3Aexample.org";
+    assert_eq!(
+        adapter.answer(find(link)).await,
+        not_joined(link, Some(invited))
+    );
+}
+
+#[tokio::test]
 async fn find_room_of_a_joined_space_is_an_error() {
     let mut adapter = Adapter::without_rooms().await;
     adapter.mock_join("!space:example.org", 0).await;

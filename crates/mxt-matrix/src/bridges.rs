@@ -262,6 +262,13 @@ mod tests {
         let mut numeric = discord(Some(GUILD), GENERAL);
         numeric["channel"]["id"] = json!(81_384_788_765_712_385_u64);
         assert!(has_none(numeric));
+        // Sections that are not objects.
+        let mut string_channel = discord(Some(GUILD), GENERAL);
+        string_channel["channel"] = json!("456");
+        assert!(has_none(string_channel));
+        let mut array_protocol = discord(Some(GUILD), GENERAL);
+        array_protocol["protocol"] = json!([]);
+        assert!(has_none(array_protocol));
         // A blank or missing network ID leaves the channel without one.
         let mut blank_network = discord(Some(""), GENERAL);
         assert_eq!(
@@ -269,6 +276,11 @@ mod tests {
             [channel("discordgo", None, GENERAL)]
         );
         blank_network["network"] = json!({ "displayname": "Example guild" });
+        assert_eq!(
+            parse_bridge(&blank_network).channels,
+            [channel("discordgo", None, GENERAL)]
+        );
+        blank_network["network"] = json!("Example guild");
         assert_eq!(
             parse_bridge(&blank_network).channels,
             [channel("discordgo", None, GENERAL)]

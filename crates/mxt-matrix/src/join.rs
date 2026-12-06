@@ -358,7 +358,7 @@ struct Found {
 }
 
 /// What a direct message lookup may do besides finding a joined room.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Lookup {
     /// `Join`: accepts a pending direct invite.
     Join,
@@ -392,29 +392,33 @@ async fn direct_message(
     match found {
         Some(Found { room, step }) => {
             info!("direct message lookup: step {step} found a room");
-            if room.state() == RoomState::Invited {
-                if kind == Lookup::Find {
-                    return Ok(Msg::NotJoined {
-                        target: target.to_owned(),
-                        invite: Some(ids::RoomId::new(room.room_id().as_str())),
-                    });
-                }
-                room.join().await.map_err(failed)?;
-                return Ok(joined(target, &room, JoinedHow::Joined));
+            if room.state() != RoomState::Invited {
+                return Ok(joined(target, &room, JoinedHow::Already));
             }
-            Ok(joined(target, &room, JoinedHow::Already))
+            match kind {
+                Lookup::Find => Ok(Msg::NotJoined {
+                    target: target.to_owned(),
+                    invite: Some(ids::RoomId::new(room.room_id().as_str())),
+                }),
+                Lookup::Join | Lookup::Create => {
+                    room.join().await.map_err(failed)?;
+                    Ok(joined(target, &room, JoinedHow::Joined))
+                }
+            }
         }
         None => {
             info!("direct message lookup: no step found a room");
-            if kind != Lookup::Create {
-                return Ok(Msg::NoDirectMessage {
+            match kind {
+                Lookup::Join | Lookup::Find => Ok(Msg::NoDirectMessage {
                     target: target.to_owned(),
                     user: ids::UserId::new(user.as_str()),
-                });
+                }),
+                Lookup::Create => {
+                    let room = client.create_dm(user).await.map_err(failed)?;
+                    created.insert(user.to_owned(), room.room_id().to_owned());
+                    Ok(joined(target, &room, JoinedHow::Created))
+                }
             }
-            let room = client.create_dm(user).await.map_err(failed)?;
-            created.insert(user.to_owned(), room.room_id().to_owned());
-            Ok(joined(target, &room, JoinedHow::Created))
         }
     }
 }
