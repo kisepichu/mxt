@@ -10,10 +10,15 @@ marked **Breaking:**.
 
 ### Changed
 
-- `gd` on a reply to a message in a thread finds that thread even when mxt
-  has not loaded the message, by asking your homeserver for the message
-  once; it said that the message was not loaded. When asking fails, the
-  status line says `Could not look up the replied-to message: …`.
+- `gd` loads older messages until the replied-to message arrives, in the
+  timeline or the thread that holds it, instead of saying that it is not
+  loaded: the status line says `Loading older messages…` meanwhile, any
+  key stops it, and `The replied-to message is not loaded` comes only
+  when the timeline's (or thread's) oldest message loads without it, or
+  when your homeserver does not give it. When mxt does not have the
+  message, it asks your homeserver for it once to tell where it is, so a
+  reply to a message in a thread finds that thread; when asking fails,
+  the status line says `Could not look up the replied-to message: …`.
 
 ### Security
 

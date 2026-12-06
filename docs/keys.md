@@ -244,7 +244,7 @@ only the current match, while you type it.
 | `+` | `message.react` | react with the emoji picker, which lists the reactions under the message first: one of them toggles its own key (removes yours from it, or joins it); a typed emoji or any other entry removes your reaction with that emoji, or adds it |
 | `g1` … `g9` | `message.react` with `index = 1` … `9` | toggle the first … ninth reaction shown under the message: join it, or remove yours from it |
 | `gx` | `message.open` | open the link, or download and open the attachment |
-| `gd` | `message.goto_reply` | go to the message this one replies to |
+| `gd` | `message.goto_reply` | go to the message this one replies to, loading older messages until it arrives |
 | `R` | `message.resend` | send a message marked `failed` again |
 | `t` | `thread.open` | show the message's thread in place of the timeline (see [Threads](#threads)) |
 
@@ -442,7 +442,7 @@ In a thread:
 - `r` replies within the thread to the message under the cursor.
 - `:upload` sends the file into the thread.
 - `gd` goes to the replied-to message in the thread, or in the timeline,
-  which closes the thread.
+  which closes the thread, loading it when it is not loaded.
 - `q` or `<Esc>` (`thread.close`) shows the timeline again with the cursor
   on the root. When the timeline no longer holds the root, older messages
   load until it does; the status line says `Loading older messages…`, and
@@ -451,13 +451,17 @@ In a thread:
   message.
 - Opening another room leaves the thread.
 
-In the timeline, `gd` on a reply to a message in a thread (sent from a
-client without threads) opens that thread with the cursor on the message,
-loading older replies until it arrives. To find the thread of a message
-that mxt does not have, it asks your homeserver for the message once; when
-that fails, the status line says `Could not look up the replied-to
-message: …`. A message in no thread that the timeline does not hold is not
-loaded, as before.
+`gd` on a reply whose message is not loaded loads older messages of the
+timeline or thread that holds it until the message arrives, and puts the
+cursor on it; the status line says `Loading older messages…` meanwhile,
+and any key stops the wait. In the timeline, a reply to a message in a
+thread (sent from a client without threads) opens that thread for this.
+To tell where the message is, mxt asks your homeserver for it once when it
+does not have it yet; when that fails, the status line says `Could not
+look up the replied-to message: …`. When the oldest message of that
+timeline or thread loads without it (it is not there a second after), or
+your homeserver does not give it, the cursor stays where it is and the
+status line says `The replied-to message is not loaded`.
 
 Opening and closing a thread are jumps (see [The jump list](#the-jump-list)):
 `<C-o>` after `t` or `<CR>` goes back to the root in the timeline, and

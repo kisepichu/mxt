@@ -661,40 +661,36 @@ fn yy_yields_the_plain_text() {
     );
 }
 
+/// `message <n>`, a reply to `message <to>`.
+fn reply(n: u32, to: u32) -> TimelineEntry {
+    let mut entry = msg(n);
+    if let TimelineEntry::Item(item) = &mut entry {
+        item.reply = Some(ReplyPreview {
+            event: event(to),
+            sender_name: None,
+            body: None,
+        });
+    }
+    entry
+}
+
 #[test]
-fn gd_jumps_to_a_loaded_reply_target_and_reports_a_missing_one() {
-    let reply = |n: u32, to: u32| {
-        let mut entry = msg(n);
-        if let TimelineEntry::Item(item) = &mut entry {
-            item.reply = Some(ReplyPreview {
-                event: event(to),
-                sender_name: None,
-                body: None,
-            });
-        }
-        entry
-    };
+fn gd_jumps_to_a_loaded_reply_target_and_reports_one_the_homeserver_does_not_give() {
     let mut app = opened();
     reset(&mut app, vec![msg(1), divider(), reply(2, 1), reply(3, 9)]);
-    // Not in the timeline: the adapter says where it is, here in no thread,
-    // or where the timeline never shows it.
-    let room = id("!c:example.org");
-    let locate = Effect::Matrix(MatrixEffect::LocateEvent {
-        room: room.clone(),
-        event: event(9),
-    });
-    for place in [EventPlace::Main, EventPlace::Unknown] {
-        assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate.clone()]);
-        assert_eq!(status(&app), None);
-        let located = Msg::EventLocated {
-            room: room.clone(),
-            event: event(9),
-            place: place.clone(),
-        };
-        assert_eq!(app.update(located), vec![], "{place:?}");
-        assert_eq!(status(&app), Some("The replied-to message is not loaded"));
-        assert_eq!(cursor_body(&app), "message 3");
-    }
+    // Not in the timeline: the adapter says where it is, here nowhere the
+    // timeline shows or the homeserver gives.
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(9)]);
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    assert_eq!(app.update(located(9, EventPlace::Unknown)), vec![]);
+    assert_eq!(
+        app.status(),
+        Some(&StatusMessage {
+            kind: StatusKind::Error,
+            text: "The replied-to message is not loaded".into(),
+        })
+    );
+    assert_eq!(cursor_body(&app), "message 3");
     // No jump.
     keys(&mut app, "<C-o>");
     assert_eq!(status(&app), Some("No older jump"));
@@ -704,6 +700,183 @@ fn gd_jumps_to_a_loaded_reply_target_and_reports_a_missing_one() {
     keys(&mut app, "gd");
     assert_eq!(status(&app), Some("The message is not a reply"));
     assert_eq!(app.timeline_cursor(), Some(0));
+}
+
+/// `gd`'s question about `$<n>` in `!c`.
+fn locate(n: u32) -> Effect {
+    Effect::Matrix(MatrixEffect::LocateEvent {
+        room: id("!c:example.org"),
+        event: event(n),
+    })
+}
+/// The answer to `gd`'s question about `$<n>` in `!c`.
+fn located(n: u32, place: EventPlace) -> Msg {
+    Msg::EventLocated {
+        room: id("!c:example.org"),
+        event: event(n),
+        place,
+    }
+}
+/// `!c` open with messages 10 to 21 and the newest, 22, a reply to message
+/// 2, which is not loaded. The cursor follows the reply, with enough older
+/// messages that no page loads for it.
+fn replying_to_message_2() -> App {
+    let mut app = opened();
+    let mut entries = msgs(10..22);
+    entries.push(reply(22, 2));
+    assert_eq!(reset(&mut app, entries), vec![]);
+    app
+}
+/// [`replying_to_message_2`], then `gd`, answered with `Main`: the first
+/// page loads.
+fn loading_message_2() -> App {
+    let mut app = replying_to_message_2();
+    keys(&mut app, "gd");
+    assert_eq!(
+        app.update(located(2, EventPlace::Main)),
+        vec![paginate("!c:example.org")]
+    );
+    app
+}
+/// A page of older messages: `message <n>` for each `n`, put before the
+/// entries.
+fn page(app: &mut App, ns: std::ops::Range<u32>) -> Vec<Effect> {
+    diffs(
+        app,
+        ns.rev().map(|n| TimelineDiff::PushFront(msg(n))).collect(),
+    )
+}
+
+#[test]
+fn gd_loads_older_messages_until_the_replied_to_message_arrives() {
+    let mut app = replying_to_message_2();
+    // The lookup first: no jump yet.
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(2)]);
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    assert_eq!(
+        app.update(located(2, EventPlace::Main)),
+        vec![paginate("!c:example.org")]
+    );
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    // A page without the message: another.
+    assert_eq!(page(&mut app, 5..10), vec![]);
+    assert_eq!(done(&mut app, false), vec![paginate("!c:example.org")]);
+    assert_eq!(cursor_body(&app), "message 22");
+    // The next page has it.
+    page(&mut app, 1..5);
+    assert_eq!(cursor_body(&app), "message 2");
+    assert_eq!(status(&app), None);
+    // One jump, back to the reply.
+    keys(&mut app, "<C-o>");
+    assert_eq!(cursor_body(&app), "message 22");
+    keys(&mut app, "<C-o>");
+    assert_eq!(status(&app), Some("No older jump"));
+    // `:messages` has the loading once.
+    let loading = app
+        .status_history
+        .iter()
+        .filter(|message| message.text == "Loading older messages…");
+    assert_eq!(loading.count(), 1);
+}
+
+#[test]
+fn a_key_a_paste_a_failed_page_or_losing_the_room_stops_gd_loading() {
+    // A key between `gd` and the answer: the answer does nothing.
+    let mut app = replying_to_message_2();
+    keys(&mut app, "gdj");
+    assert_eq!(app.update(located(2, EventPlace::Main)), vec![]);
+    assert_eq!(cursor_body(&app), "message 22");
+    assert_eq!(status(&app), None);
+
+    // A key while loading: no further page, and the cursor stays.
+    let mut app = loading_message_2();
+    keys(&mut app, "j");
+    assert_eq!(page(&mut app, 5..10), vec![]);
+    assert_eq!(done(&mut app, false), vec![]);
+    page(&mut app, 1..5);
+    assert_eq!(cursor_body(&app), "message 22");
+
+    // A paste likewise.
+    let mut app = loading_message_2();
+    app.update(Msg::Paste {
+        text: "x".into(),
+        editor: None,
+    });
+    assert_eq!(page(&mut app, 5..10), vec![]);
+    assert_eq!(done(&mut app, false), vec![]);
+    page(&mut app, 1..5);
+    assert_eq!(cursor_body(&app), "message 22");
+
+    // A failed page says why, and the message arriving later does not move
+    // the cursor.
+    let mut app = loading_message_2();
+    app.update(Msg::PaginationFailed {
+        timeline: main_of("!c:example.org"),
+        error: "offline".into(),
+    });
+    assert_eq!(status(&app), Some("Could not load older messages: offline"));
+    page(&mut app, 1..10);
+    assert_eq!(cursor_body(&app), "message 22");
+
+    // Opening another room.
+    let mut app = loading_message_2();
+    keys(&mut app, ":open a:ex<CR>");
+    app.update(Msg::Timeline {
+        timeline: main_of("!a:example.org"),
+        diffs: vec![TimelineDiff::Reset(msgs(1..13))],
+    });
+    assert!(app.timeline_follows());
+    assert_eq!(cursor_body(&app), "message 12");
+
+    // Losing the open room, which takes the loading off the status line.
+    let mut app = loading_message_2();
+    app.update(Msg::RoomRemoved(id("!c:example.org")));
+    assert_eq!(status(&app), None);
+    assert_eq!(done(&mut app, false), vec![]);
+}
+
+#[test]
+fn gd_says_the_message_is_not_loaded_once_the_start_loads_without_it() {
+    let mut app = loading_message_2();
+    page(&mut app, 3..10);
+    // The page's diffs may come after the start is reported.
+    let grace = last_timer(&done(&mut app, true));
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    app.update(Msg::Timeout { id: grace });
+    assert_eq!(
+        app.status(),
+        Some(&StatusMessage {
+            kind: StatusKind::Error,
+            text: "The replied-to message is not loaded".into(),
+        })
+    );
+    assert_eq!(cursor_body(&app), "message 22");
+
+    // The message arriving during the grace period gets the cursor.
+    let mut app = loading_message_2();
+    page(&mut app, 3..10);
+    let grace = last_timer(&done(&mut app, true));
+    page(&mut app, 2..3);
+    assert_eq!(cursor_body(&app), "message 2");
+    assert_eq!(status(&app), None);
+    assert_eq!(app.update(Msg::Timeout { id: grace }), vec![]);
+    assert_eq!(cursor_body(&app), "message 2");
+    assert_eq!(status(&app), None);
+}
+
+#[test]
+fn gd_records_the_position_taken_when_it_was_pressed_also_when_it_loads() {
+    let mut app = replying_to_message_2();
+    keys(&mut app, "gd");
+    // A message arrives during the lookup, and the cursor follows it.
+    diffs(&mut app, vec![TimelineDiff::PushBack(msg(23))]);
+    assert_eq!(cursor_body(&app), "message 23");
+    app.update(located(2, EventPlace::Main));
+    page(&mut app, 1..10);
+    assert_eq!(cursor_body(&app), "message 2");
+    // Back to the reply, not to the message that arrived.
+    keys(&mut app, "<C-o>");
+    assert_eq!(cursor_body(&app), "message 22");
 }
 
 #[test]

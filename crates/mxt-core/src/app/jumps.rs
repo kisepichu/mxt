@@ -5,20 +5,22 @@
 use std::collections::VecDeque;
 
 use super::rooms::RoomSwitch;
+use super::timeline::Found;
 use super::{App, StatusKind};
 use crate::effect::{Effect, UiEffect};
-use crate::ids::{EventId, TimelineId};
+use crate::ids::{EventId, TimelineId, Timestamp};
 use crate::resolver::TimerId;
 use crate::timeline::ItemRef;
 
 /// How many entries the jump list keeps; the oldest drops first.
 const JUMP_LIMIT: usize = 100;
 
-/// The status while older messages load to reach an entry's event.
-const LOADING: &str = "Loading older messages…";
+/// The status while older messages load to reach a wait's target, and
+/// while `gd` asks where its message is.
+pub(super) const LOADING: &str = "Loading older messages…";
 
 /// How long the wait goes on once the room's start is loaded without the
-/// event: the SDK may deliver that page's diffs after its
+/// target: the SDK may deliver that page's diffs after its
 /// `Msg::PaginationDone`.
 const GRACE_MS: u64 = 1000;
 
@@ -104,19 +106,64 @@ pub(super) enum JumpDirection {
     Forward,
 }
 
-/// An event that is not loaded: older messages load until it is, or until
-/// the shown timeline's start is loaded without it and a grace period
-/// passes. The next key or paste, a failed load and opening another room
-/// end the wait, and its grace period with it.
+/// A target that is not loaded: older messages load until it is, until it
+/// is absent, or until the shown timeline's start is loaded without it and
+/// a grace period passes. The next key or paste, a failed load and opening
+/// another room end the wait, and its grace period with it.
 pub(super) struct JumpWait {
-    event: EventId,
+    target: WaitTarget,
     then: AfterGone,
     /// The grace period's timer, while the timeline's start is loaded
-    /// without the event.
+    /// without the target.
     grace: Option<TimerId>,
 }
 
-/// What follows when a waited-for event is gone.
+/// What a wait looks for in the shown timeline (design, "Jump list"): an
+/// event, or the remote item sent at a time, for a link to a bridged
+/// Discord message, which names no Matrix event. The jump list's entries,
+/// `thread.close` and `gd` wait for events.
+pub(super) enum WaitTarget {
+    Event(EventId),
+    /// Settled once the timeline's oldest remote item is older than the
+    /// time: the first remote item sent exactly then, else absent; once the
+    /// start is loaded, the same choice at the grace period's end (see
+    /// [`Timeline::find`](super::timeline::Timeline::find)).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "links to Discord messages wait for a time (owner work J, Task J3c)"
+        )
+    )]
+    Time(Timestamp),
+}
+
+/// What `gd` looks for, which its status lines name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sought {
+    /// The message a reply replies to.
+    Reply,
+}
+
+impl Sought {
+    /// The error when the message is gone from the timeline that holds it,
+    /// or the homeserver does not give it.
+    pub(super) fn not_loaded(self) -> &'static str {
+        match self {
+            Sought::Reply => "The replied-to message is not loaded",
+        }
+    }
+
+    /// The error, before its reason, when asking where the message is
+    /// fails.
+    pub(super) fn lookup_failed(self) -> &'static str {
+        match self {
+            Sought::Reply => "Could not look up the replied-to message",
+        }
+    }
+}
+
+/// What follows when a wait's target is gone.
 #[derive(Clone, Copy)]
 pub(super) enum AfterGone {
     /// The jump list goes on to the next entry in `direction` from the one
@@ -127,8 +174,21 @@ pub(super) enum AfterGone {
         skipped: Skipped,
     },
     /// The cursor follows the newest message: `thread.close`'s wait for the
-    /// root, and `gd`'s for a message in another thread.
+    /// root.
     Follow,
+    /// The cursor stays where it is, and the status line shows the sought
+    /// message's [`Sought::not_loaded`] as an error: `gd`'s wait.
+    NotLoaded(Sought),
+}
+
+impl AfterGone {
+    /// What the jump list skipped on the way, for the status line.
+    fn skipped(self) -> Option<String> {
+        match self {
+            AfterGone::Next { skipped, .. } => skipped.text(),
+            AfterGone::Follow | AfterGone::NotLoaded(_) => None,
+        }
+    }
 }
 
 /// The entries skipped on the way, for the status line.
@@ -188,15 +248,16 @@ impl App {
     /// Records the position before a jump: opening another room, opening
     /// or closing a thread, `gg`, `G`, a search or `gd` in the timeline.
     pub(super) fn record_jump(&mut self) {
-        if let Some(position) = self.position() {
-            self.record_position(position);
-        }
+        self.record_position(self.position());
     }
 
-    /// Records `jump`, a position taken before the jump that it records:
-    /// `gd`'s, taken when the key was pressed.
-    pub(super) fn record_position(&mut self, jump: Jump) {
-        self.jumps.record(jump);
+    /// Records `jump`, a position taken before the jump that it records
+    /// (`gd`'s, taken when the key was pressed); nothing for `None`, a
+    /// position without an open room.
+    pub(super) fn record_position(&mut self, jump: Option<Jump>) {
+        if let Some(jump) = jump {
+            self.jumps.record(jump);
+        }
     }
 
     /// `jump.back` and `jump.forward`. Back from the newest position first
@@ -289,7 +350,7 @@ impl App {
         self.show_timeline(&timeline, effects);
         let then = AfterGone::Next { direction, skipped };
         match event {
-            Some(event) => self.place_or_wait(event, then, effects),
+            Some(event) => self.place_or_wait(WaitTarget::Event(event), then, effects),
             None => {
                 self.timeline.follow();
                 self.arrived(then);
@@ -297,70 +358,89 @@ impl App {
         }
     }
 
-    /// Puts the cursor on `event` in the shown timeline, or, when it is not
-    /// loaded, waits for it while older messages load; `then` says what
-    /// follows when it is gone.
+    /// Puts the cursor on `target` in the shown timeline, or, when it is
+    /// not loaded yet, waits for it while older messages load; `then` says
+    /// what follows when it is gone, at once when it is absent.
     pub(super) fn place_or_wait(
         &mut self,
-        event: EventId,
+        target: WaitTarget,
         then: AfterGone,
         effects: &mut Vec<Effect>,
     ) {
-        if let Some(at) = self.timeline.event_position(&event) {
-            self.place_timeline_cursor(at, effects);
-            return self.arrived(then);
+        match self.timeline.find(&target) {
+            Found::At(at) => {
+                self.place_timeline_cursor(at, effects);
+                return self.arrived(then);
+            }
+            Found::Absent => return self.gone(then, effects),
+            Found::NotYet => {}
         }
-        let skipped = match then {
-            AfterGone::Next { skipped, .. } => skipped.text(),
-            AfterGone::Follow => None,
-        };
-        let text = match skipped {
+        let text = match then.skipped() {
             Some(skipped) => format!("{skipped}; loading older messages…"),
             None => LOADING.to_owned(),
         };
-        self.set_status(StatusKind::Info, text);
+        // `gd` shows it from its question on; once is enough for
+        // `:messages`.
+        if self.status().is_none_or(|status| status.text != text) {
+            self.set_status(StatusKind::Info, text);
+        }
         self.jump_wait = Some(JumpWait {
-            event,
+            target,
             then,
             grace: None,
         });
         // Loads older messages, or starts the grace period when the start is
         // loaded already (of a main timeline kept aside, say).
-        self.check_jump_wait(effects);
+        self.wait_longer(effects);
     }
 
     /// The status once the cursor is where it goes: what was skipped, or
     /// nothing, and no [`LOADING`] left on the status line.
     fn arrived(&mut self, then: AfterGone) {
-        let skipped = match then {
-            AfterGone::Next { skipped, .. } => skipped.text(),
-            AfterGone::Follow => None,
-        };
-        match skipped {
+        match then.skipped() {
             Some(text) => self.set_status(StatusKind::Info, text),
-            None => {
-                if self.status().is_some_and(|status| status.text == LOADING) {
-                    self.status_shown = false;
-                }
-            }
+            None => self.clear_loading(),
+        }
+    }
+
+    /// Takes [`LOADING`] off the status line when it shows it.
+    pub(super) fn clear_loading(&mut self) {
+        if self.status().is_some_and(|status| status.text == LOADING) {
+            self.status_shown = false;
         }
     }
 
     /// After the shown timeline changed or a page of older messages
-    /// arrived: the waited-for event gets the cursor once it is loaded; once
-    /// the timeline's start is loaded without it, the grace period starts,
-    /// after which the event is gone (see [`App::jump_grace_over`]);
-    /// otherwise more older messages load.
+    /// arrived: the wait's target gets the cursor once it is loaded, and is
+    /// gone at once when it is absent; otherwise the wait goes on (see
+    /// [`App::wait_longer`]).
     pub(super) fn check_jump_wait(&mut self, effects: &mut Vec<Effect>) {
+        let Some(wait) = &self.jump_wait else {
+            return;
+        };
+        match self.timeline.find(&wait.target) {
+            Found::At(at) => {
+                let then = wait.then;
+                self.jump_wait = None;
+                self.place_timeline_cursor(at, effects);
+                self.arrived(then);
+            }
+            Found::Absent => {
+                let then = wait.then;
+                self.jump_wait = None;
+                self.gone(then, effects);
+            }
+            Found::NotYet => self.wait_longer(effects),
+        }
+    }
+
+    /// The wait's target is not loaded yet: more older messages load, or,
+    /// once the timeline's start is loaded, the grace period starts, after
+    /// which the target is gone (see [`App::jump_grace_over`]).
+    fn wait_longer(&mut self, effects: &mut Vec<Effect>) {
         let Some(wait) = &mut self.jump_wait else {
             return;
         };
-        if let Some(at) = self.timeline.event_position(&wait.event) {
-            let then = wait.then;
-            self.jump_wait = None;
-            self.place_timeline_cursor(at, effects);
-            return self.arrived(then);
-        }
         if !self.timeline.reached_start() {
             // A reset timeline has its start to load again; the grace
             // period starts anew once it is loaded.
@@ -377,14 +457,34 @@ impl App {
         }
     }
 
-    /// `Msg::Timeout`: when `id` is the wait's grace timer, the event is
-    /// gone: the next entry in the same direction is gone to, or the cursor
-    /// follows the newest message. Whether it was.
+    /// `Msg::Timeout`: when `id` is the wait's grace timer, a time target
+    /// takes the first remote item sent at its time, when one is loaded;
+    /// otherwise the target is gone (see [`App::gone`]). Whether `id` was
+    /// the wait's timer.
     pub(super) fn jump_grace_over(&mut self, id: TimerId, effects: &mut Vec<Effect>) -> bool {
         let Some(wait) = self.jump_wait.take_if(|wait| wait.grace == Some(id)) else {
             return false;
         };
-        match wait.then {
+        let at = match wait.target {
+            // Each change of the timeline looked for it.
+            WaitTarget::Event(_) => None,
+            WaitTarget::Time(time) => self.timeline.first_remote_at(time),
+        };
+        match at {
+            Some(at) => {
+                self.place_timeline_cursor(at, effects);
+                self.arrived(wait.then);
+            }
+            None => self.gone(wait.then, effects),
+        }
+        true
+    }
+
+    /// The wait's target is gone: the jump list goes on to the next entry
+    /// in the same direction, the cursor follows the newest message, or it
+    /// stays and the status line says that the message is not loaded.
+    fn gone(&mut self, then: AfterGone, effects: &mut Vec<Effect>) {
+        match then {
             AfterGone::Next {
                 direction,
                 mut skipped,
@@ -396,9 +496,11 @@ impl App {
             }
             AfterGone::Follow => {
                 self.timeline.follow();
-                self.arrived(AfterGone::Follow);
+                self.arrived(then);
+            }
+            AfterGone::NotLoaded(sought) => {
+                self.set_status(StatusKind::Error, sought.not_loaded());
             }
         }
-        true
     }
 }

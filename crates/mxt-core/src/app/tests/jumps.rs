@@ -1,7 +1,9 @@
 //! The jump list (design, "Jump list").
 
-use super::timeline::{event, msg, status};
+use super::threads::at;
+use super::timeline::{event, item, local, msg, status};
 use super::*;
+use crate::app::jumps::{AfterGone, Sought, WaitTarget};
 use crate::mention::Member;
 use crate::msg::JoinedHow;
 use crate::timeline::{ReplyPreview, TimelineDiff, TimelineEntry};
@@ -408,6 +410,113 @@ fn a_paste_or_losing_the_room_ends_the_wait_and_its_grace_period() {
     app.update(Msg::RoomRemoved(id(C)));
     assert_eq!(app.update(Msg::Timeout { id: grace }), vec![]);
     assert_eq!(open_room(&app), "");
+}
+
+/// The time the waits below look for.
+const T: u64 = 1_000_000;
+
+/// `message <n>`, sent at `ms`.
+fn sent(n: u32, ms: u64) -> TimelineEntry {
+    at(ms, msg(n))
+}
+/// `!c` open with `entries`, then a wait for the first remote item sent at
+/// [`T`], as a link to a bridged Discord message waits; its effects.
+fn wait_for_time(entries: Vec<TimelineEntry>) -> (App, Vec<Effect>) {
+    let mut app = app();
+    keys(&mut app, "<CR>");
+    load(&mut app, C, entries);
+    let mut effects = Vec::new();
+    let target = WaitTarget::Time(Timestamp::from_millis(T));
+    app.place_or_wait(target, AfterGone::NotLoaded(Sought::Reply), &mut effects);
+    (app, effects)
+}
+/// Whether the status line says, as an error, that the message is not
+/// loaded.
+fn says_not_loaded(app: &App) -> bool {
+    app.status()
+        == Some(&StatusMessage {
+            kind: StatusKind::Error,
+            text: "The replied-to message is not loaded".into(),
+        })
+}
+
+#[test]
+fn a_time_wait_takes_the_first_message_sent_at_its_time() {
+    // The parts of one message, after an older message.
+    let entries = vec![sent(1, T - 1), sent(2, T), sent(3, T), sent(4, T)];
+    let (app, _) = wait_for_time(entries);
+    assert_eq!(cursor_body(&app), body(2));
+    assert_eq!(status(&app), None);
+
+    // A page boundary between the parts: the oldest item, sent at the
+    // time, does not settle it.
+    let (mut app, _) = wait_for_time(vec![sent(3, T), sent(4, T), sent(5, T + 5)]);
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    assert_eq!(cursor_body(&app), body(5));
+    app.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![
+            TimelineDiff::PushFront(sent(2, T)),
+            TimelineDiff::PushFront(sent(1, T - 5)),
+        ],
+    });
+    assert_eq!(cursor_body(&app), body(2));
+    assert_eq!(status(&app), None);
+}
+
+#[test]
+fn a_time_wait_without_a_message_at_its_time_ends_at_once() {
+    // An older message and newer ones, enough that none loads for the
+    // cursor: no page loads for the wait either.
+    let mut entries = vec![sent(1, T - 5)];
+    entries.extend((2..=13).map(|n| sent(n, T + 5)));
+    let (app, effects) = wait_for_time(entries);
+    assert_eq!(effects, vec![]);
+    assert!(says_not_loaded(&app));
+    assert_eq!(cursor_body(&app), body(13));
+
+    // A local echo at the time never matches.
+    let echo = at(T, item(local("t1"), "mine"));
+    let (app, _) = wait_for_time(vec![sent(1, T - 5), echo, sent(2, T + 5)]);
+    assert!(says_not_loaded(&app));
+    // Nor does an older one settle the wait.
+    let echo = at(T - 5, item(local("t1"), "mine"));
+    let (app, _) = wait_for_time(vec![echo, sent(1, T), sent(2, T + 5)]);
+    assert_eq!(status(&app), Some("Loading older messages…"));
+}
+
+#[test]
+fn a_time_wait_whose_start_loads_takes_a_message_at_its_time_after_the_grace_period() {
+    // Newer messages only: none.
+    let (mut app, _) = wait_for_time(vec![sent(1, T + 5), sent(2, T + 6)]);
+    let grace = last_timer(&start_loaded(&mut app, C));
+    assert_eq!(status(&app), Some("Loading older messages…"));
+    app.update(Msg::Timeout { id: grace });
+    assert!(says_not_loaded(&app));
+    assert_eq!(cursor_body(&app), body(2));
+
+    // Messages at the time and none older: the first of them.
+    let (mut app, _) = wait_for_time(vec![sent(1, T), sent(2, T), sent(3, T + 5)]);
+    let grace = last_timer(&start_loaded(&mut app, C));
+    assert_eq!(cursor_body(&app), body(3));
+    app.update(Msg::Timeout { id: grace });
+    assert_eq!(cursor_body(&app), body(1));
+    assert_eq!(status(&app), None);
+}
+
+#[test]
+fn a_key_ends_a_time_wait() {
+    let (mut app, _) = wait_for_time(vec![sent(3, T), sent(4, T + 5)]);
+    keys(&mut app, "j");
+    app.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![
+            TimelineDiff::PushFront(sent(2, T)),
+            TimelineDiff::PushFront(sent(1, T - 5)),
+        ],
+    });
+    assert!(app.timeline_follows());
+    assert_eq!(cursor_body(&app), body(4));
 }
 
 #[test]
