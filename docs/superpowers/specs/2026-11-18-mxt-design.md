@@ -1490,7 +1490,7 @@ instead, and it never takes more than half of the width.
   `[image: <name>]` without dimensions. Files (also video and audio) show
   `[file: <name> <size>]`, without the size when the event has none, and
   stickers `[sticker: <body>]`. With `ui.timeline.images = "on"` (added
-  after 0.1.4; the default after 0.1.6) an image's or a sticker's preview
+  after 0.1.4; the default after 0.1.7) an image's or a sticker's preview
   follows its line, at most `ui.timeline.image_rows` rows tall (see
   "Images in the timeline"); with `"off"`, or `ui.image_preview = "off"`,
   images are not drawn inside the scrolling timeline, and `message.view`
@@ -3233,13 +3233,13 @@ list, so mxt does not offer an event-level mention list.
     blocks in place. Not tried yet: kitty, Ghostty, iTerm2 and Windows
     Terminal, and kitty graphics inside tmux.
 - Images in the timeline (added after 0.1.4). `ui.timeline.images = "on"`
-  (the default after 0.1.6; `"off"` up to 0.1.6; `ui.image_preview =
+  (the default after 0.1.7; `"off"` up to 0.1.7; `ui.image_preview =
   "off"` turns previews off too) shows
   image messages and stickers with a preview below their `[image: …]` or
   `[sticker: …]` line, at most `ui.timeline.image_rows` rows tall (16 by
   default; 8 up to 0.1.5, changed after it at the owner's request), with
   the message view's protocol choice:
-  - On by default (changed after 0.1.6: the owner uses previews daily).
+  - On by default (changed after 0.1.7: the owner uses previews daily).
     In a terminal without a graphics protocol, `auto` chooses half blocks,
     as everywhere mxt knows nothing better: inside WSL without SSH (no
     query), inside tmux whose client draws neither sixel nor kitty
@@ -3570,7 +3570,7 @@ Settings:
   graphics protocol when the choice for the terminal is wrong; see "Files
   and images".
 - `ui.timeline` (added after 0.1.4) is a table: `images = "on"` (the
-  default after 0.1.6; `"off"` was the default up to 0.1.6) or `"off"`,
+  default after 0.1.7; `"off"` was the default up to 0.1.7) or `"off"`,
   which leaves image messages and stickers without a preview in the
   timeline, while `"on"` shows them with one;
   and `image_rows`, an integer from 1 to 50 (16

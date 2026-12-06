@@ -42,8 +42,8 @@ pub struct Config {
     pub time_format: TimeFormat,
     /// `ui.room_list.width` and `ui.room_list.network`, for `mxt-tui`.
     pub room_list_layout: RoomListLayout,
-    /// `ui.timeline.image_rows` while `ui.timeline.images` is `"on"`, for
-    /// `mxt-tui`; `None` while it is off.
+    /// `ui.timeline.image_rows` for `mxt-tui`: previews are on unless
+    /// `ui.timeline.images = "off"`, which gives `None`.
     pub timeline_images: Option<ImageRows>,
     /// Absolute.
     pub download_dir: PathBuf,
@@ -229,6 +229,8 @@ pub fn parse(text: &str, path: &Path, home: &Path) -> Result<Config, ConfigError
         })?,
         None => ImageRows::default(),
     };
+    // On when `images` is not set and, after `choice`'s warning, when its
+    // value is unknown (design, "Images in the timeline").
     let timeline_images = choice(
         &source,
         "ui.timeline.images",
@@ -236,7 +238,7 @@ pub fn parse(text: &str, path: &Path, home: &Path) -> Result<Config, ConfigError
         dto::TIMELINE_IMAGES,
         &mut warnings,
     )
-    .unwrap_or(false)
+    .unwrap_or(true)
     .then_some(image_rows);
 
     let download_dir = match files.download_dir {
