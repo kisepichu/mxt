@@ -1,5 +1,6 @@
 //! Room summaries as the room list shows them: names, unread counts, badges
-//! and notification modes, and the network name rule.
+//! and notification modes, the network name rule, and the channels a room
+//! is bridged to.
 
 use std::fmt;
 
@@ -164,6 +165,20 @@ pub struct BridgeInfo {
     pub network: Option<String>,
     /// `protocol.displayname`.
     pub protocol: Option<String>,
+}
+
+/// The IDs of one of a room's bridge state events (design, "Bridge state"
+/// in "Matrix adapter"): the `id` fields of its `protocol`, `network` and
+/// `channel` sections (MSC2346). `message.open` finds the room of a Discord
+/// message link by them (`link::discord`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgedChannel {
+    /// `protocol.id`, such as `discordgo`.
+    pub protocol: String,
+    /// `network.id`, when the event has one.
+    pub network: Option<String>,
+    /// `channel.id`: the remote channel bridged into the room.
+    pub channel: String,
 }
 
 /// The design's network name order; the first that yields a non-empty name wins:

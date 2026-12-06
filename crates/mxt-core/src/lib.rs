@@ -14,6 +14,7 @@ pub mod ids;
 pub mod keymap;
 pub mod keys;
 pub mod line;
+pub mod link;
 pub mod mention;
 pub mod msg;
 pub mod resolver;
