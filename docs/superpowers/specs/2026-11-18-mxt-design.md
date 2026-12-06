@@ -1568,7 +1568,7 @@ instead, and it never takes more than half of the width.
 | `timeline` | `yy` | `message.yank` | same |
 | `timeline` | `+` | `message.react` (opens the emoji picker) | |
 | `timeline` | `g1` … `g9` | `{ action = "message.react", index = 1 }` … `index = 9` (the reaction shown at that place under the message) | |
-| `timeline` | `gx` | `message.open` (link or attachment, or without a link a room or user mention; links to Matrix rooms, users and messages and to bridged Discord messages open in mxt, see "Links" in "Files and images") | `gx` |
+| `timeline` | `gx` | `message.open` (link or attachment, or without a link a room mention, never a user mention; links to Matrix rooms, users and messages and to bridged Discord messages open in mxt, see "Links" in "Files and images") | `gx` |
 | `timeline` | `gd` | `message.goto_reply` (the replied-to message, loading older messages of the timeline that holds it until it arrives; see "Threads") | go to definition |
 | `timeline` | `R` | `message.resend` (a failed message) | |
 | `timeline` | `t` | `thread.open` (the message's thread; see "Threads") | |
@@ -2900,15 +2900,16 @@ list, so mxt does not offer an event-level mention list.
   0.1.6) anchors to the `matrix:` URIs that mxt reads (links to messages;
   see "Links" below); other schemes (`mailto:`, a `matrix:` URI that mxt
   does not read) are not. A message that offers no such link offers its
-  mentions of rooms and users instead, by their anchors' URLs, under the
-  same rules (added after 0.1.6; see "Links"): `@alice see
-  https://x.com` opens x.com at once, as up to 0.1.6, and a message whose
-  only targets are mentions (`see #general`, `@alice`) opens that room or
-  the direct message with that user, with the picker when there are
-  several. Links to Matrix rooms, users and messages and to bridged
-  Discord messages open in mxt (added after 0.1.6, below); every other
-  link goes to `files.opener`, and the status line shows `Opening <url>`,
-  because the link text may differ from its target.
+  room mentions instead, by their anchors' URLs, under the same rules
+  (added after 0.1.6; see "Links"), and its user mentions never: `@alice
+  see https://x.com` opens x.com at once, as up to 0.1.6, a message whose
+  only targets are room mentions (`see #general`) opens that room, with
+  the picker when there are several, and one whose only target is a user
+  mention (`@alice`) says `Nothing to open`, as up to 0.1.6. Links to
+  Matrix rooms, users and messages and to bridged Discord messages open
+  in mxt (added after 0.1.6, below); every other link goes to
+  `files.opener`, and the status line shows `Opening <url>`, because the
+  link text may differ from its target.
 - `gx` on an attachment shows `Downloading <name>`, downloads it to
   `files.download_dir` (created when it is missing), shows `Saved <path>`,
   and runs `files.opener` with the file path appended.
@@ -2944,21 +2945,30 @@ list, so mxt does not offer an event-level mention list.
     `files.opener` (the browser shows matrix.to's page); a `matrix:` URI
     it does not read is not offered. The core decodes percent-encoding
     itself, in a few lines, so `mxt-core` gains no dependency.
-  - Mentions as links (the supervisor's decision, 2026-12-06, which the
-    plan also asks the owner about): a mention span that came from an
-    anchor to a room or a user carries the anchor's URL (see "HTML
-    bodies" in "Matrix adapter"), and `RichText::links()` offers those
-    URLs only when the message offers no other link, under the same
-    rules, in message order, each once. Room and user links mostly come
-    as such pills: Element turns a pasted room or user permalink into
-    one, mautrix-discord sends Discord's user and channel mentions as
-    matrix.to anchors to the puppet and to the portal (`formatter_tag.go:
-    278, 293` at `0dd14c1`), and mxt's composer sends
-    `<https://matrix.to/#/#mxt:example.org>` as an anchor. A mention
-    beside a link, common in bridged rooms (`@alice see https://x.com`),
-    is not offered, so `gx` there opens the link at once, as up to 0.1.6,
-    rather than a picker. Event permalinks are link spans, not mentions,
-    so they count as links.
+  - Mentions as links (the supervisor's decisions, 2026-12-06; the one on
+    user mentions, at 15:05, answers the plan's question 9): a mention
+    span that came from an anchor to a room or a user carries the
+    anchor's URL (see "HTML bodies" in "Matrix adapter").
+    `RichText::links()` offers the URLs of room mentions (room IDs and
+    aliases) only when the message offers no other link, under the same
+    rules, in message order, each once, and never those of user mentions:
+    a user mention is not a place to go (Element's user pill opens the
+    user's info), and bridged Discord replies often carry a mention of
+    the person replied to, so `gx` must not start a direct message from
+    one; `:join @user` stays the way to open it. A message whose only
+    target is a user mention says `Nothing to open`, as up to 0.1.6. Room
+    and user links mostly come as such pills: Element turns a pasted room
+    or user permalink into one, mautrix-discord sends Discord's user and
+    channel mentions as matrix.to anchors to the puppet and to the portal
+    (`formatter_tag.go:278, 293` at `0dd14c1`), and mxt's composer sends
+    `<https://matrix.to/#/#mxt:example.org>` as an anchor. A room mention
+    beside a link, common in bridged rooms (`#general see
+    https://x.com`), is not offered, so `gx` there opens the link at
+    once, as up to 0.1.6, rather than a picker, as it does for `@alice
+    see https://x.com`. Event permalinks are link spans, not mentions, so
+    they count as links, and so does a matrix.to link to a user written
+    out in the text (a bare URL, not a pill), which opens the direct
+    message as below.
   - A link to a room: a room ID in the room list opens that room as
     `room.open` does; any other room goes through `FindRoom` and, for a
     room the user is not in, the question (see "Joining rooms and direct
@@ -2975,10 +2985,11 @@ list, so mxt does not offer an event-level mention list.
     and when asking fails (`LocateFailed`) `Could not look up the linked
     message: <reason>`; the cursor stays where it is (on the newest
     message of a room just opened).
-  - A link to a user opens the direct message with that user through
-    `FindRoom`'s lookup: an existing one opens, a pending invite to one is
-    accepted only after `y`, and with none the core asks `Create a direct
-    message with <user>? (y/n)` as for `:join`.
+  - A link to a user (a matrix.to link written out in the text; user
+    mentions are not offered, above) opens the direct message with that
+    user through `FindRoom`'s lookup: an existing one opens, a pending
+    invite to one is accepted only after `y`, and with none the core asks
+    `Create a direct message with <user>? (y/n)` as for `:join`.
   - A Discord message link (below) whose channel is bridged into a listed
     room opens that room and goes to the message; any other Discord link
     goes to `files.opener`, as does any link that is neither.
@@ -4132,18 +4143,20 @@ at `debug` by the worker (see "Error handling").
     Discord epoch); the room lookup by bridged channel (the protocol and
     the channel, with the guild, another or no network; several rooms
     preferring the link's guild as network, then the latest activity);
-    the links `RichText::links()` offers (mentions only without another
-    offered link: beside a web link, beside an event permalink, beside a
-    `mailto:` anchor, alone in message order, with a `matrix:` URL the
-    core does not read); `gx` and the link picker opening each kind of
-    link in mxt
+    the links `RichText::links()` offers (room mentions only without
+    another offered link: beside a web link, beside an event permalink,
+    beside a `mailto:` anchor, alone in message order, with a `matrix:`
+    URL the core does not read; user mentions never: a user pill alone
+    says `Nothing to open`, beside a room pill the room opens alone,
+    beside a bare URL the URL opens); `gx` and the link picker opening
+    each kind of link in mxt
     and every fallback to `files.opener` with `Opening <url>`, a `matrix:`
     URI it does not read not offered; the question before joining
     (`Looking up …`, each `<room>` of `Join <room>? (y/n)`, `y` sending
     `Join` with the link or the invite's room ID and going to the event
     once the room is listed, any other key and a late answer sending
-    nothing, `:join` of the same link never asking), a user link's
-    lookup; the time wait (several parts at the link's time, a page
+    nothing, `:join` of the same link never asking), a bare user
+    link's lookup; the time wait (several parts at the link's time, a page
     boundary between them, no exact match, the start with only newer
     items and with items at the time, local echoes ignored, the wait
     ended by a key); `gd`'s lookup and each `EventLocated` place, from
@@ -4751,11 +4764,14 @@ asking for the recovery key ("Startup").
   cover: one the core reads and ruma does not fails with `Opening the
   link failed: not a room alias, room ID, user ID or Matrix link`; one
   ruma would read and the core does not goes to `files.opener` (a
-  matrix.to link) or is not offered (a `matrix:` URI). A room or user
-  mention in a message that also offers a link is not offered: `gx`
-  opens the link, and the mention's room or user is reached with
-  `:join`, `:open` or the room list (the plan's question 9 asks the owner
-  whether mentions should always be offered).
+  matrix.to link) or is not offered (a `matrix:` URI). A room mention in
+  a message that also offers a link is not offered, and a user mention
+  never is (the supervisor's decision at 15:05 on the plan's question 9):
+  `gx` opens the link, or says `Nothing to open` for a user mention
+  alone, and the mention's room or user is reached with `:join`, `:open`
+  or the room list. Offering user mentions would make `gx` on a bridged
+  Discord reply, which often mentions the person replied to, start the
+  direct-message path.
 
 ## Third-party licenses
 
