@@ -220,8 +220,9 @@ impl LinkPreview {
     /// two schemes: `https://evil.example\@good.example/` gives
     /// `evil.example`, the host a browser opens. A host in brackets (an IPv6
     /// address) keeps them and loses only a port after them. An empty host,
-    /// a `[` without its `]`, or a URL of another scheme or without one,
-    /// gives the whole URL.
+    /// a `[` without its `]`, a `]` followed by anything but nothing or a
+    /// `:port`, or a URL of another scheme or without one, gives the whole
+    /// URL.
     pub fn host(&self) -> &str {
         let url = self.url.as_str();
         let Some(rest) = ["http://", "https://"].into_iter().find_map(|scheme| {
@@ -238,7 +239,10 @@ impl LinkPreview {
             .rsplit_once('@')
             .map_or(authority, |(_, host_port)| host_port);
         let host = if host_port.starts_with('[') {
-            host_port.find(']').map_or("", |end| &host_port[..=end])
+            host_port
+                .find(']')
+                .filter(|&end| matches!(host_port.as_bytes().get(end + 1), None | Some(b':')))
+                .map_or("", |end| &host_port[..=end])
         } else {
             host_port
                 .find(':')
@@ -254,7 +258,17 @@ impl LinkPreview {
     /// description keeps its `\n`s and has each other control character
     /// and each U+2028 and U+2029 as a space.
     pub fn view_text(&self) -> String {
-        let mut text = String::new();
+        // Each replacement is a one-byte space for a character of at least
+        // one byte, so the text is never longer than its parts: one
+        // allocation.
+        let mut text = String::with_capacity(
+            self.title.as_ref().map_or(0, |title| title.len() + 1)
+                + self
+                    .description
+                    .as_ref()
+                    .map_or(0, |description| description.len() + 1)
+                + self.url.len(),
+        );
         if let Some(title) = &self.title {
             text.extend(spaced(title, breaks_one_line));
             text.push('\n');
@@ -274,7 +288,10 @@ impl LinkPreview {
 /// the message view's reaction lines and a link preview's title.
 pub fn one_line(text: &str) -> Cow<'_, str> {
     if text.contains(breaks_one_line) {
-        Cow::Owned(spaced(text, breaks_one_line).collect())
+        // Never longer than `text`: each replacement is a one-byte space.
+        let mut owned = String::with_capacity(text.len());
+        owned.extend(spaced(text, breaks_one_line));
+        Cow::Owned(owned)
     } else {
         Cow::Borrowed(text)
     }
@@ -563,12 +580,15 @@ mod tests {
     fn a_link_previews_host() {
         let cases = [
             ("https://user@www.example.org:8443/a?b#c", "www.example.org"),
+            // The userinfo ends at the last `@`, and its `:` is no port.
+            ("https://user:p@ss@www.example.org:8443/", "www.example.org"),
             ("HTTP://Example.org", "Example.org"),
             ("https://example.org?x", "example.org"),
             ("https://example.org#x", "example.org"),
             // A browser ends the host at the `\` and opens `evil.example`.
             ("https://evil.example\\@good.example/", "evil.example"),
             ("https://[2001:db8::1]:8443/", "[2001:db8::1]"),
+            ("https://[2001:db8::1]/a", "[2001:db8::1]"),
         ];
         for (url, host) in cases {
             assert_eq!(preview(url).host(), host, "{url}");
@@ -576,6 +596,8 @@ mod tests {
         for url in [
             "https:///a",
             "https://[2001:db8::1/",
+            // Browsers reject text after the `]` that is not a `:port`.
+            "https://[2001:db8::1]evil/",
             "mailto:a@example.org",
             "example.org",
         ] {
@@ -615,11 +637,11 @@ mod tests {
         let messy = LinkPreview {
             title: Some("A\tlong\u{2028}title".into()),
             description: Some("one\ntwo\rthree\u{2029}four".into()),
-            ..preview("https://example.org/a")
+            ..preview("https://example.org/a\nb")
         };
         assert_eq!(
             messy.view_text(),
-            "A long title\none\ntwo three four\nhttps://example.org/a"
+            "A long title\none\ntwo three four\nhttps://example.org/a b"
         );
     }
 
