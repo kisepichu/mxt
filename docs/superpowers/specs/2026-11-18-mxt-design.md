@@ -1737,16 +1737,18 @@ instead, and it never takes more than half of the width.
   or `#`, without a user part and a port: `www.example.org` for
   `https://user@www.example.org:8443/a`; a `\` ends the host as browsers
   end it for these two schemes, so `https://evil.example\@good.example/`
-  shows `evil.example`, the host a browser opens), or the URL itself cut
-  to one row when it is not an `http://` or `https://` URL with a host. A
-  preview without a title or a description has no row for it. In these
-  rows each control character and each line or paragraph separator is a
-  space. With `ui.timeline.images = "on"` the preview's image follows its
-  host row as an image's preview follows its line, without the `▏ `,
-  reserved from `og:image:width` and `og:image:height` (see "Images in
-  the timeline"); a preview whose image fails keeps its rows alone. The
-  timeline's search does not look into previews, and `gx` opens the
-  message's own links, never a preview's URL.
+  shows `evil.example`, the host a browser opens), or the URL itself when
+  it is not an `http://` or `https://` URL with a host; a host row longer
+  than its row is cut at its start with `…`, keeping its end
+  (`…evil.example`), as browsers elide a host, so that the registrable
+  part stays visible. A preview without a title or a description has no
+  row for it. In these rows each control character and each line or
+  paragraph separator is a space. With `ui.timeline.images = "on"` the
+  preview's image follows its host row as an image's preview follows its
+  line, without the `▏ `, reserved from `og:image:width` and
+  `og:image:height` (see "Images in the timeline"); a preview whose image
+  fails keeps its rows alone. The timeline's search does not look into
+  previews, and `gx` opens the message's own links, never a preview's URL.
   `ui.timeline.link_previews = "off"` shows none.
 - After a search, the matches of its pattern in the messages on the pane
   are highlighted until `:noh` (see "Search and jumps").
@@ -3662,7 +3664,7 @@ list, so mxt does not offer an event-level mention list.
     default: the core and the matrix adapter fetch previews only for the
     tui adapter's wanted lists, which it sends only after
     `Tui::enable_previews`, and `mxt` calls that when `images` is on
-    (`crates/mxt/src/startup.rs:287-295`), which does nothing with
+    (`crates/mxt/src/startup.rs:291-299`), which does nothing with
     `ui.image_preview = "off"`. What changes besides the user
     documentation is the configuration's default, the value an unknown
     `images` falls back to (the default, `"on"`, with the same warning),

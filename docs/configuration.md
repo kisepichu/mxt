@@ -29,7 +29,7 @@ timeoutlen = 1000                                 # milliseconds
 room_list = { visible = true, sort = "recent", width = 30, network = "inline" }
 time_format = "%H:%M"                             # strftime, in the local time zone
 image_preview = "auto"                            # "auto" | "off" | "iterm2" | "sixel" | "kitty" | "halfblocks"
-timeline = { images = "on", image_rows = 16 }     # images: "on" | "off"; image_rows: 1 to 50
+timeline = { images = "on", image_rows = 16, link_previews = "on" }  # images, link_previews: "on" | "off"; image_rows: 1 to 50
 read_receipts = "public"                          # "public" | "private"
 
 [files]
@@ -197,7 +197,7 @@ error about `pick` with `query`.
 | `leader` | `"<Space>"` | [key notation](#key-notation), without `<leader>` | What `<leader>` stands for in the default keymap and in your bindings. A key name that mxt does not know, such as `"<F13>"`, is ignored with a warning, and `<Space>` applies. |
 | `timeoutlen` | `1000` | milliseconds, a non-negative integer | How long a key sequence that starts a longer binding waits for the next key, like nvim's `timeoutlen`. |
 | `room_list` | see below | a table | The room list. |
-| `timeline` | see below | a table | Images in the timeline. |
+| `timeline` | see below | a table | Images and link previews in the timeline. |
 | `time_format` | `"%H:%M"` | a [strftime format](https://docs.rs/jiff/latest/jiff/fmt/strtime/index.html), not empty | The time in each message header, in the local time zone. A format that mxt cannot read is ignored with a warning, and `"%H:%M"` applies; an empty one is an error. |
 | `image_preview` | `"auto"` | `"auto"`, `"off"`, `"iterm2"`, `"sixel"`, `"kitty"`, `"halfblocks"` | `"auto"` shows images in the message view, and, unless `timeline.images = "off"`, in the timeline, in the graphics protocol mxt chooses for the terminal (see [Terminal setup](terminal.md#images)). `"iterm2"`, `"sixel"`, `"kitty"` and `"halfblocks"` use that protocol instead, for a terminal where the choice is wrong. `"off"` shows only the file name and size in the view and no previews in the timeline, and mxt never asks the terminal for its graphics protocol. |
 | `read_receipts` | `"public"` | `"public"`, `"private"` | `"public"` sends `m.read` receipts, which other users see. `"private"` sends `m.read.private`, which only your own devices see. An unknown value, such as one a newer mxt knows, sends private receipts, not the default public ones, with a warning that says so: receipts go out as soon as a room opens, before you may have seen the warning. |
@@ -291,12 +291,21 @@ image_rows = 12
 |---|---|---|---|
 | `images` | `"on"` | `"on"`, `"off"` | `"on"` shows image messages and stickers with a preview under their `[image: …]` or `[sticker: …]` line, in the graphics protocol of the message view (see [Terminal setup](terminal.md#previews-in-the-timeline)). `"off"` shows the line alone. `ui.image_preview = "off"` turns previews off too. |
 | `image_rows` | `16` | an integer from 1 to 50 | The most rows a preview takes. A preview keeps the image's proportions within that many rows and the timeline's width, and is never larger than the image. |
+| `link_previews` | `"on"` | `"on"`, `"off"` | `"on"` shows the link previews that a message carries under it, with their images when `images` is on; `"off"` shows none. |
 
 Up to mxt 0.1.7, `images` was `"off"` by default; `images = "off"` keeps
 that. In a terminal without sixel, kitty or iTerm2 graphics, and inside
 WSL unless mxt runs over SSH, previews are half blocks (see
 [Terminal setup](terminal.md#images)). Previews fetch the images on and
 near the screen, at most 10 MiB each, and keep up to 64 MiB in memory.
+
+mxt shows only previews that the sender's client or bridge put in the
+message. It never fetches a linked page, and never asks your homeserver
+for a preview (its `preview_url` endpoint), which would hand it the links
+of messages that are encrypted end to bridge. All it fetches for a
+preview is its image, from the Matrix media repository through your
+homeserver, as for an image message, never from the linked site. mxt up
+to 0.1.8 does not know `link_previews` and ignores it with a warning.
 
 mxt 0.1.4 does not know `ui.timeline`: it ignores the table with a
 warning, so a configuration shared with machines that run 0.1.4 can carry

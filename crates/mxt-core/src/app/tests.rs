@@ -1114,6 +1114,7 @@ fn text_view(text: String) -> Effect {
     Effect::Ui(UiEffect::OpenView(crate::effect::ViewContent::Text {
         text,
         matches: Vec::new(),
+        previews: Vec::new(),
         reactions: Vec::new(),
     }))
 }

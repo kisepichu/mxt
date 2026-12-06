@@ -11,8 +11,8 @@ use crate::ids::{EventId, RoomId, TimelineId, Timestamp, UserId};
 use crate::msg::{EditorMode, EventPlace, Pane};
 use crate::settings::ImagePreview;
 use crate::timeline::{
-    ItemRef, MediaBytes, MessageContent, OwnEvent, SendState, TimelineDiff, TimelineEntry,
-    TimelineItem, apply_diff, one_line,
+    ItemRef, LinkPreview, MediaBytes, MessageContent, OwnEvent, SendState, TimelineDiff,
+    TimelineEntry, TimelineItem, apply_diff, one_line,
 };
 
 /// Back pagination starts when the cursor has at most this many older items
@@ -461,12 +461,15 @@ impl App {
     /// `message.view`: the item in the full-screen view. An image or a
     /// sticker shows its details (a sticker's body as its name), and its
     /// image is fetched unless previews are off; other items show their
-    /// text, with the search's matches on it while the highlight is shown.
-    /// Either comes with the lines of who reacted (`reaction_lines`), which
-    /// the view shows as they are now: it is a snapshot. An image or a
-    /// sticker that is still a local echo is refused: the adapter fetches
-    /// media by remote event. Keys resolved again after it are resolved in
-    /// normal mode, the mode the tui opens the view's editor in.
+    /// text, with the search's matches on it while the highlight is shown,
+    /// and a text message, a notice or an emote its link previews in full
+    /// (`LinkPreview::view_text`; design, "Link previews in the message
+    /// view"). Either comes with the lines of who reacted
+    /// (`reaction_lines`), which the view shows as they are now: it is a
+    /// snapshot. An image or a sticker that is still a local echo is
+    /// refused: the adapter fetches media by remote event. Keys resolved
+    /// again after it are resolved in normal mode, the mode the tui opens
+    /// the view's editor in.
     pub(super) fn view_message(&mut self, effects: &mut Vec<Effect>) {
         let (Some(room), Some(item)) = (&self.open_room, self.timeline.cursor_item()) else {
             return;
@@ -501,9 +504,28 @@ impl App {
                     Some(needle) => needle.find_in(&text),
                     None => Vec::new(),
                 };
+                // MSC4095 allows previews on every `msgtype`, but only a
+                // text message, a notice and an emote show them here; the
+                // others show their text as before.
+                let previews = match content {
+                    MessageContent::Text { .. }
+                    | MessageContent::Notice(_)
+                    | MessageContent::Emote(_) => item
+                        .link_previews
+                        .iter()
+                        .map(LinkPreview::view_text)
+                        .collect(),
+                    MessageContent::Image { .. }
+                    | MessageContent::File { .. }
+                    | MessageContent::Sticker { .. }
+                    | MessageContent::Redacted
+                    | MessageContent::Undecryptable
+                    | MessageContent::Unsupported { .. } => Vec::new(),
+                };
                 ViewContent::Text {
                     text,
                     matches,
+                    previews,
                     reactions: reaction_lines(item, &self.me),
                 }
             }
@@ -528,6 +550,7 @@ impl App {
         let content = ViewContent::Text {
             text,
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: Vec::new(),
         };
         effects.push(Effect::Ui(UiEffect::OpenView(content)));

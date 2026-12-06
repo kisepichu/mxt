@@ -8,9 +8,10 @@
 //! item first, so the newest entry is back at the bottom when it fits. Only
 //! the entries around the cursor are laid out, so a long timeline costs no
 //! more per frame. With previews on, an image item reserves rows for its
-//! preview below its line (see [`crate::previews`]). After a search, the
-//! matches of its pattern in the messages are marked (design, "Search and
-//! jumps").
+//! preview below its line (see [`crate::previews`]). The link previews a
+//! message carries follow its body, dim, each with its image's rows below
+//! it. After a search, the matches of its pattern in the messages are
+//! marked (design, "Search and jumps").
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -24,8 +25,8 @@ use mxt_core::ids::{TimelineId, Timestamp};
 use mxt_core::rich::{self, Block, Inline, RichText};
 use mxt_core::search::{self, Needle};
 use mxt_core::timeline::{
-    ItemRef, MessageContent, ReactionGroup, ReplyPreview, SendState, ThreadSummary, TimelineEntry,
-    TimelineItem,
+    ItemRef, LinkPreview, MessageContent, ReactionGroup, ReplyPreview, SendState, ThreadSummary,
+    TimelineEntry, TimelineItem, one_line,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -34,7 +35,7 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::previews::{Placed, PreviewKey, PreviewLayout, Previews, Target};
-use crate::view::{BOLD, DIM, ERROR, PLAIN, fit, grapheme_width, text_width};
+use crate::view::{BOLD, DIM, ELLIPSIS, ERROR, PLAIN, fit, fit_start, grapheme_width, text_width};
 
 /// `ui.time_format` when the configuration has none.
 const DEFAULT_TIME_FORMAT: &str = "%H:%M";
@@ -59,6 +60,14 @@ const MATCHED_SPOILER: char = '▒';
 const IMAGE: &str = "[image: ";
 const FILE: &str = "[file: ";
 const STICKER: &str = "[sticker: ";
+/// Before every row of a link preview, dim (design, "Link previews" in
+/// "Timeline"): it sets the rows apart from a notice's dim text and from a
+/// quote's `│ `.
+const LINK_PREVIEW: &str = "▏ ";
+/// A link preview's title.
+const LINK_TITLE: Style = DIM.add_modifier(Modifier::BOLD);
+/// The most rows a link preview's description takes.
+const DESCRIPTION_ROWS: usize = 2;
 /// The newer-messages hint shows counts above this as `99+`.
 pub(crate) const MAX_SHOWN_NEWER: usize = 99;
 /// The fewest entries above and below the pane whose previews are fetched
@@ -136,9 +145,10 @@ impl TimelinePane {
 
     /// Draws the shown timeline's entries into `area` and returns the first
     /// and last entry indices with a visible row. With `previews`, image
-    /// items reserve rows for their previews, the kept previews are drawn
-    /// unless they meet a rectangle of `covered` (the overlays drawn over
-    /// the pane), and the targets on and around the pane are laid out.
+    /// and sticker items and link previews with an image reserve rows for
+    /// their previews, the kept previews are drawn unless they meet a
+    /// rectangle of `covered` (the overlays drawn over the pane), and the
+    /// targets on and around the pane are laid out.
     pub(crate) fn draw(
         &mut self,
         frame: &mut Frame,
@@ -335,13 +345,14 @@ impl<'a> Window<'a> {
         range
     }
 
-    /// The previews' slots, each with its entry's top row and rows.
+    /// The previews' slots, each with its entry's top row and rows, an
+    /// entry's in their order.
     fn slots(&self) -> impl Iterator<Item = (isize, isize, &Slot<'a>)> {
         let mut y = self.top;
-        self.rows.iter().filter_map(move |rows| {
+        self.rows.iter().flat_map(move |rows| {
             let (top, len) = (y, rows.height());
             y += len;
-            rows.preview.as_ref().map(|slot| (top, len, slot))
+            rows.previews.iter().map(move |slot| (top, len, slot))
         })
     }
 
@@ -368,17 +379,19 @@ impl<'a> Window<'a> {
     }
 }
 
-/// An entry's rows, and where its preview goes among them.
+/// An entry's rows, and where its previews go among them.
 struct Rows<'a> {
     lines: Vec<Line<'a>>,
-    preview: Option<Slot<'a>>,
+    /// In order: an image's or a sticker's own preview, then its link
+    /// previews' images (design, "Several previews per item").
+    previews: Vec<Slot<'a>>,
 }
 
 impl<'a> Rows<'a> {
     fn plain(lines: Vec<Line<'a>>) -> Rows<'a> {
         Rows {
             lines,
-            preview: None,
+            previews: Vec::new(),
         }
     }
 
@@ -568,18 +581,21 @@ impl<'a> Render<'a, '_> {
     }
 
     /// The rows of the entry at `index`. An item that would be taller than
-    /// the pane with its preview has none. An item taller than the pane is
-    /// cut with `[+N lines]` as its last row; a thread root keeps its
-    /// summary row below the marker, on a pane with a row for both.
+    /// the pane with its previews has none of them, and keeps its text and
+    /// its link previews' rows. An item taller than the pane is cut with
+    /// `[+N lines]` as its last row; a thread root keeps its summary row
+    /// below the marker, on a pane with a row for both.
     fn rows(&self, index: usize) -> Rows<'a> {
         match &self.entries[index] {
             TimelineEntry::Item(item) => {
                 let mut rows = self.item(item, Some(index) == self.cursor);
-                if rows.lines.len() > self.height
-                    && let Some(slot) = rows.preview.take()
-                {
-                    let end = slot.offset + usize::from(slot.target.size.height);
-                    rows.lines.drain(slot.offset..end);
+                if rows.lines.len() > self.height {
+                    // From the last, so that the offsets of the others stay
+                    // valid.
+                    for slot in rows.previews.drain(..).rev() {
+                        let end = slot.offset + usize::from(slot.target.size.height);
+                        rows.lines.drain(slot.offset..end);
+                    }
                 }
                 let lines = &mut rows.lines;
                 if lines.len() > self.height {
@@ -623,32 +639,30 @@ impl<'a> Render<'a, '_> {
             .flat_map(move |distance| [Some(last + distance), first.checked_sub(distance)])
             .flatten()
             .filter(|&index| index < self.entries.len())
-            .filter_map(|index| self.target(index))
+            .flat_map(|index| self.targets(index))
     }
 
-    /// The target of the preview of the remote image or sticker item at
-    /// `index`, unless its preview failed or the item with it would not fit
-    /// the pane.
-    fn target(&self, index: usize) -> Option<(PreviewKey<'a>, Target)> {
-        let TimelineEntry::Item(item) = &self.entries[index] else {
-            return None;
+    /// The targets of the remote item at `index`, each of its previews in
+    /// order but those that failed; none when the item with them would not
+    /// fit the pane. An item without an image of its own or of a link
+    /// preview is not laid out for it.
+    fn targets(&self, index: usize) -> impl Iterator<Item = (PreviewKey<'a>, Target)> + use<'a> {
+        let slots = match &self.entries[index] {
+            TimelineEntry::Item(item)
+                if matches!(item.id, ItemRef::Remote(_)) && has_images(item) =>
+            {
+                self.rows(index).previews
+            }
+            _ => Vec::new(),
         };
-        if !matches!(item.id, ItemRef::Remote(_))
-            || !matches!(
-                item.content,
-                MessageContent::Image { .. } | MessageContent::Sticker { .. }
-            )
-        {
-            return None;
-        }
-        let slot = self.rows(index).preview?;
-        Some((slot.preview, slot.target))
+        slots.into_iter().map(|slot| (slot.preview, slot.target))
     }
 
     /// The header, the reply preview, the body, an image's or a sticker's
-    /// preview rows, the reactions, and a thread root's summary. With the
-    /// search highlight, the body's matches are marked, bold too in the
-    /// cursor's message (`cursor`).
+    /// preview rows, each link preview's rows and its image's, the
+    /// reactions, and a thread root's summary. With the search highlight,
+    /// the body's matches are marked, bold too in the cursor's message
+    /// (`cursor`).
     fn item(&self, item: &'a TimelineItem, cursor: bool) -> Rows<'a> {
         let mut rows = vec![self.header(item)];
         if let Some(reply) = &item.reply {
@@ -656,7 +670,7 @@ impl<'a> Render<'a, '_> {
         }
         let mut body = Body::new(self.width, rows);
         body.cursor = cursor;
-        let mut preview = None;
+        let mut previews = Vec::new();
         match &item.content {
             MessageContent::Text { rich, .. } => body.rich(rich, self.line_matches(&item.content)),
             MessageContent::Notice(text) => {
@@ -680,7 +694,7 @@ impl<'a> Render<'a, '_> {
                 };
                 let matches = self.matches_in(name, IMAGE.len());
                 body.line(vec![Part::new(text, PLAIN)], &matches);
-                preview = self.reserve(&mut body, PreviewKey::media(&item.id), *dimensions);
+                previews.extend(self.reserve(&mut body, PreviewKey::media(&item.id), *dimensions));
             }
             MessageContent::File { name, size, .. } => {
                 let text = match size {
@@ -697,7 +711,7 @@ impl<'a> Render<'a, '_> {
                 let matches = self.matches_in(text, STICKER.len());
                 let line = format!("{STICKER}{text}]");
                 body.line(vec![Part::new(line, PLAIN)], &matches);
-                preview = self.reserve(&mut body, PreviewKey::media(&item.id), *dimensions);
+                previews.extend(self.reserve(&mut body, PreviewKey::media(&item.id), *dimensions));
             }
             MessageContent::Redacted
             | MessageContent::Undecryptable
@@ -705,6 +719,13 @@ impl<'a> Render<'a, '_> {
                 let text = item.content.plain_text();
                 let matches = self.matches_in(&text, 0);
                 body.line(vec![Part::new(text, DIM)], &matches);
+            }
+        }
+        for (index, link) in item.link_previews.iter().enumerate() {
+            body.rows.extend(link_preview_rows(link, self.width));
+            if let Some(image) = &link.image {
+                let preview = PreviewKey::link(&item.id, index, &image.url);
+                previews.extend(self.reserve(&mut body, preview, image.dimensions));
             }
         }
         let shown = item.shown_reactions();
@@ -718,13 +739,13 @@ impl<'a> Render<'a, '_> {
         }
         Rows {
             lines: rows,
-            preview,
+            previews,
         }
     }
 
     /// With previews on, the blank rows after an image's or a sticker's
-    /// line, which `preview` is drawn over once kept, unless it failed;
-    /// where they start among the rows.
+    /// line, or after a link preview's rows, which `preview` is drawn over
+    /// once kept, unless it failed; where they start among the rows.
     fn reserve(
         &self,
         body: &mut Body<'a>,
@@ -871,6 +892,114 @@ fn reply_line(reply: &ReplyPreview, width: usize) -> Line<'_> {
         (None, None) => segments.push(("(not loaded)", DIM)),
     }
     Line::from(fit(&segments, width).0)
+}
+
+/// Whether `item` has an image to preview: its own, or a link preview's.
+fn has_images(item: &TimelineItem) -> bool {
+    matches!(
+        item.content,
+        MessageContent::Image { .. } | MessageContent::Sticker { .. }
+    ) || item
+        .link_previews
+        .iter()
+        .any(|preview| preview.image.is_some())
+}
+
+/// A link preview's rows (design, "Link previews" in "Timeline"), dim, in
+/// `width` columns, each after a dim `▏ `: its title in bold on one row,
+/// cut with `…`; its description wrapped to at most two rows, the second
+/// ending with `…` when more remains; and its URL's host, cut at its start
+/// when it is too long, so that its end, the registrable part that tells
+/// sites apart, stays (`…evil.example`), as browsers elide a host. A
+/// missing title or description has no row. Each control character and
+/// each line or paragraph separator is a space.
+fn link_preview_rows<'a>(preview: &'a LinkPreview, width: usize) -> Vec<Line<'a>> {
+    let width = width.saturating_sub(text_width(LINK_PREVIEW));
+    let row = |spans: Vec<Span<'a>>| {
+        let mut line = Vec::with_capacity(spans.len() + 1);
+        line.push(Span::styled(LINK_PREVIEW, DIM));
+        line.extend(spans);
+        Line::from(line)
+    };
+    let mut rows = Vec::with_capacity(2 + DESCRIPTION_ROWS);
+    if let Some(title) = &preview.title {
+        rows.push(row(vec![fit_end(one_line(title), LINK_TITLE, width)]));
+    }
+    if let Some(description) = &preview.description {
+        let (mut wrapped, more) = description_rows(description, width);
+        if more && let Some(last) = wrapped.last_mut() {
+            let text: String = last.iter().map(|(text, _)| text.as_ref()).collect();
+            let (spans, _) = fit(&[(&text, DIM), (ELLIPSIS, DIM)], width);
+            let ended: String = spans.iter().map(|span| span.content.as_ref()).collect();
+            *last = vec![(Cow::Owned(ended), DIM)];
+        }
+        for pieces in wrapped {
+            let spans = pieces
+                .into_iter()
+                .map(|(text, style)| Span::styled(text, style));
+            rows.push(row(spans.collect()));
+        }
+    }
+    rows.push(row(vec![fit_start(one_line(preview.host()), DIM, width)]));
+    rows
+}
+
+/// A link preview's description wrapped to rows of `width` columns, at
+/// most `DESCRIPTION_ROWS` of them, and whether more remains. Only a prefix
+/// is wrapped, so that a long description costs no more than a short one:
+/// `DESCRIPTION_ROWS + 1` rows' worth of columns of its text that is not a
+/// space, which tells whether more remains (the spaces at a break are
+/// dropped however many there are). When that prefix is not the whole
+/// text and gives no more rows than that, as with clusters wider than a
+/// row, a prefix twice as long is wrapped, so that the rows are always
+/// those of the whole description.
+fn description_rows(description: &str, width: usize) -> (Vec<Vec<Piece<'_>>>, bool) {
+    let width = width.max(1);
+    let text = one_line(description);
+    let mut columns = (DESCRIPTION_ROWS + 1) * width;
+    loop {
+        let end = prefix_end(&text, columns);
+        let prefix = match &text {
+            Cow::Borrowed(text) => Cow::Borrowed(&text[..end]),
+            Cow::Owned(text) => Cow::Owned(text[..end].to_owned()),
+        };
+        let mut rows = wrap(vec![(prefix, DIM)], width);
+        let more = rows.len() > DESCRIPTION_ROWS;
+        if more || end == text.len() {
+            rows.truncate(DESCRIPTION_ROWS);
+            return (rows, more);
+        }
+        columns *= 2;
+    }
+}
+
+/// Where the first grapheme cluster of `text` that is not a space and
+/// would bring the columns of those before it past `columns` starts, or
+/// the end of `text`. A cluster boundary of `text`, so that the clusters
+/// of the prefix before it are `text`'s.
+fn prefix_end(text: &str, columns: usize) -> usize {
+    let mut used = 0;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        if grapheme.chars().all(char::is_whitespace) {
+            continue;
+        }
+        used += grapheme_width(grapheme);
+        if used > columns {
+            return at;
+        }
+    }
+    text.len()
+}
+
+/// `text` on one row of `width` columns, cut with `…` at its end as
+/// [`fit`] cuts it; borrowed when `text` is and fits.
+fn fit_end(text: Cow<'_, str>, style: Style, width: usize) -> Span<'_> {
+    if text_width(&text) <= width {
+        return Span::styled(text, style);
+    }
+    let (spans, _) = fit(&[(&text, style)], width);
+    let cut: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    Span::styled(cut, style)
 }
 
 /// `key count` chips in [`TimelineItem::shown_reactions`]'s order, the
@@ -1455,7 +1584,7 @@ mod tests {
     use crate::view::tests::{self as view, Screen, app, press};
     use mxt_core::ids::{EventId, RoomId, TimelineId, TxnId, UserId};
     use mxt_core::msg::Msg;
-    use mxt_core::timeline::{PreviewPart, PreviewRef, ReactionSender, TimelineDiff};
+    use mxt_core::timeline::{LinkImage, PreviewPart, PreviewRef, ReactionSender, TimelineDiff};
     use ratatui::layout::Size;
     use ratatui_image::FontSize;
 
@@ -1995,11 +2124,27 @@ mod tests {
         entry
     }
 
-    /// The rows' text, and where the preview goes: its first row and size.
-    fn with_preview(rows: Rows) -> (Vec<String>, Option<(usize, Size)>) {
+    /// The rows' text, and where the previews go: each one's first row and
+    /// size.
+    fn with_previews(rows: Rows) -> (Vec<String>, Vec<(usize, Size)>) {
         let lines = rows.lines.iter().map(ToString::to_string).collect();
-        let preview = rows.preview.map(|slot| (slot.offset, slot.target.size));
-        (lines, preview)
+        let previews = rows
+            .previews
+            .iter()
+            .map(|slot| (slot.offset, slot.target.size))
+            .collect();
+        (lines, previews)
+    }
+
+    /// Previews of at most `rows` rows in cells of 10 by 20 pixels.
+    fn tmux_previews(rows: i64) -> Previews {
+        Previews::new(
+            ImageRows::new(rows).unwrap(),
+            PreviewEncoder::TmuxSixel(FontSize::new(10, 20)),
+            Limits::DEFAULT,
+            Box::new(|| {}),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -2010,13 +2155,7 @@ mod tests {
             photo(failed.clone()),
             photo(ItemRef::Local(TxnId::new("echo"))),
         ];
-        let mut previews = Previews::new(
-            ImageRows::new(8).unwrap(),
-            PreviewEncoder::TmuxSixel(FontSize::new(10, 20)),
-            Limits::DEFAULT,
-            Box::new(|| {}),
-        )
-        .unwrap();
+        let mut previews = tmux_previews(8);
         previews.fail(PreviewRef {
             item: failed,
             part: PreviewPart::Media,
@@ -2029,26 +2168,26 @@ mod tests {
         };
         let line = "[image: photo.jpg 4000x3000]";
         // 8 rows and 22 columns of 10 by 20 pixels hold 213 by 160 pixels.
-        let (rows, preview) = with_preview(render.rows(0));
+        let (rows, preview) = with_previews(render.rows(0));
         assert_eq!(rows.len(), 10);
         assert_eq!(rows[1], line);
         assert!(rows[2..].iter().all(String::is_empty), "{rows:?}");
-        assert_eq!(preview, Some((2, Size::new(22, 8))));
+        assert_eq!(preview, [(2, Size::new(22, 8))]);
         // A failed preview leaves the line alone.
-        let (rows, preview) = with_preview(render.rows(1));
-        assert_eq!((rows.len(), preview), (2, None));
+        let (rows, preview) = with_previews(render.rows(1));
+        assert_eq!((rows.len(), preview), (2, vec![]));
         // A local echo reserves the rows too.
-        let (rows, preview) = with_preview(render.rows(2));
-        assert_eq!((rows.len(), preview), (10, Some((2, Size::new(22, 8)))));
+        let (rows, preview) = with_previews(render.rows(2));
+        assert_eq!((rows.len(), preview), (10, vec![(2, Size::new(22, 8))]));
         // On a pane of 6 rows the item with its preview would not fit.
         let short = Render {
             height: 6,
             ..render
         };
-        let (rows, preview) = with_preview(short.rows(0));
+        let (rows, preview) = with_previews(short.rows(0));
         assert_eq!(
             (rows, preview),
-            (vec!["00:00 alice".to_owned(), line.to_owned()], None)
+            (vec!["00:00 alice".to_owned(), line.to_owned()], vec![])
         );
     }
 
@@ -2062,13 +2201,7 @@ mod tests {
             };
         }
         let entries = [entry];
-        let previews = Previews::new(
-            ImageRows::new(8).unwrap(),
-            PreviewEncoder::TmuxSixel(FontSize::new(10, 20)),
-            Limits::DEFAULT,
-            Box::new(|| {}),
-        )
-        .unwrap();
+        let previews = tmux_previews(8);
         let zone = TimeZone::UTC;
         let render = Render {
             width: 60,
@@ -2077,13 +2210,297 @@ mod tests {
         };
         // 512 by 512 pixels fit 8 rows of 20 pixels as 160 by 160: 16
         // columns.
-        let (rows, preview) = with_preview(render.rows(0));
+        let (rows, preview) = with_previews(render.rows(0));
         assert_eq!(rows.len(), 10);
         assert_eq!(rows[1], "[sticker: a happy cat]");
-        assert_eq!(preview, Some((2, Size::new(16, 8))));
+        assert_eq!(preview, [(2, Size::new(16, 8))]);
+        let targets: Vec<Size> = render.targets(0).map(|(_, target)| target.size).collect();
+        assert_eq!(targets, [Size::new(16, 8)]);
+    }
+
+    const LINK_IMAGE: &str = "mxc://example.org/image";
+    const OTHER_IMAGE: &str = "mxc://example.org/other";
+
+    /// A link preview of `url`, its image of 4000 by 3000 pixels.
+    fn link(
+        url: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        image: Option<&str>,
+    ) -> LinkPreview {
+        LinkPreview {
+            url: url.to_owned(),
+            title: title.map(str::to_owned),
+            description: description.map(str::to_owned),
+            image: image.map(|url| LinkImage {
+                url: url.to_owned(),
+                dimensions: Some((4000, 3000)),
+            }),
+        }
+    }
+
+    /// `entry`, an item, carrying `previews`.
+    fn with_links(mut entry: TimelineEntry, previews: Vec<LinkPreview>) -> TimelineEntry {
+        if let TimelineEntry::Item(item) = &mut entry {
+            item.link_previews = previews;
+        }
+        entry
+    }
+
+    fn texts(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_link_preview_shows_its_title_two_rows_of_its_description_and_its_host_dim() {
+        let description = "abcdefghij".repeat(30);
+        let preview = link(
+            "https://www.example.org/a",
+            Some("A title much longer than twenty columns"),
+            Some(&description),
+            None,
+        );
+        // 18 columns after `▏ `: the description's second row ends with `…`
+        // within them.
+        let rows = link_preview_rows(&preview, WIDTH);
         assert_eq!(
-            render.target(0).map(|(_, target)| target.size),
-            Some(Size::new(16, 8))
+            texts(&rows),
+            [
+                "▏ A title much long…",
+                "▏ abcdefghijabcdefgh",
+                "▏ ijabcdefghijabcde…",
+                "▏ www.example.org",
+            ]
+        );
+        for row in &rows {
+            let cells = cells(row);
+            let prefix = [("▏".to_owned(), DIM), (" ".to_owned(), DIM)];
+            assert_eq!(cells[..2], prefix);
+        }
+        assert!(
+            cells(&rows[0])[2..]
+                .iter()
+                .all(|(_, style)| *style == LINK_TITLE)
+        );
+        for row in &rows[1..] {
+            assert!(cells(row).iter().all(|(_, style)| *style == DIM), "{row}");
+        }
+
+        // A short description takes one row; control characters and line
+        // separators are spaces.
+        let preview = link(
+            "https://user@www.example.org:8443/a",
+            Some("Tab\there"),
+            Some("Short\nand\u{2028}sweet."),
+            None,
+        );
+        assert_eq!(
+            texts(&link_preview_rows(&preview, WIDTH)),
+            ["▏ Tab here", "▏ Short and sweet.", "▏ www.example.org"]
+        );
+
+        // Without a title and a description, the host row alone.
+        let preview = link("https://www.example.org/a", None, None, Some(LINK_IMAGE));
+        assert_eq!(
+            texts(&link_preview_rows(&preview, WIDTH)),
+            ["▏ www.example.org"]
+        );
+    }
+
+    #[test]
+    fn a_very_long_description_still_takes_two_rows_ending_with_an_ellipsis() {
+        let description = "abcdefghij ".repeat(6000);
+        let preview = link("https://www.example.org/a", None, Some(&description), None);
+        assert_eq!(
+            texts(&link_preview_rows(&preview, WIDTH)),
+            ["▏ abcdefghij", "▏ abcdefghij…", "▏ www.example.org"]
+        );
+        // Only a prefix is wrapped, yet the rows are always those of the
+        // whole description: after a run of spaces at a break, which is
+        // dropped however long it is, and with clusters wider than a row,
+        // for which the first prefix is too short.
+        for (description, width) in [
+            (description, 18),
+            (format!("a{}b", " ".repeat(10_000)), 18),
+            ("日本語".repeat(1000), 1),
+        ] {
+            let whole = wrap(vec![(one_line(&description), DIM)], width);
+            let (rows, more) = description_rows(&description, width);
+            assert_eq!(more, whole.len() > DESCRIPTION_ROWS, "{width}");
+            assert_eq!(rows, whole[..whole.len().min(DESCRIPTION_ROWS)], "{width}");
+        }
+    }
+
+    #[test]
+    fn a_host_too_long_for_its_row_keeps_its_end() {
+        // 13 columns after `▏ `.
+        let preview = link("https://login.bank.example.evil.example/", None, None, None);
+        assert_eq!(texts(&link_preview_rows(&preview, 15)), ["▏ …evil.example"]);
+        // Not a URL with a host: the URL itself, its end kept too.
+        let preview = link("mailto:someone@example.org", None, None, None);
+        assert_eq!(texts(&link_preview_rows(&preview, 15)), ["▏ …@example.org"]);
+        // A wide character that would straddle the cut is left out.
+        let cut = fit_start(Cow::Borrowed("ab日本"), DIM, 4);
+        assert_eq!(cut.content, "…本");
+        // Text that fits stays whole.
+        assert_eq!(fit_start(Cow::Borrowed("ab日本"), DIM, 6).content, "ab日本");
+    }
+
+    #[test]
+    fn an_image_with_two_link_previews_lays_out_its_preview_then_each_link_s_rows_and_image() {
+        let id = ItemRef::Remote(EventId::new("$photo:example.org"));
+        let links = vec![
+            link(
+                "https://www.example.org/a",
+                Some("First"),
+                None,
+                Some(LINK_IMAGE),
+            ),
+            link(
+                "https://www.example.org/b",
+                Some("Second"),
+                None,
+                Some(OTHER_IMAGE),
+            ),
+        ];
+        let mut entry = with_links(photo(id.clone()), links);
+        if let TimelineEntry::Item(item) = &mut entry {
+            item.reactions = vec![group("👍", &["@bob:example.org"], false)];
+            item.thread_summary = Some(ThreadSummary {
+                replies: NonZeroU32::new(3).unwrap(),
+                latest: None,
+            });
+        }
+        let entries = [entry];
+        let previews = tmux_previews(8);
+        let zone = TimeZone::UTC;
+        let render = Render {
+            width: 60,
+            previews: Some(previews.layout()),
+            ..render(&entries, 40, &zone)
+        };
+        // Each image is 4000 by 3000 pixels: 22 columns and 8 rows. The
+        // reactions' chips follow the last image's rows, and the thread's
+        // row comes last.
+        let (rows, slots) = with_previews(render.rows(0));
+        let size = Size::new(22, 8);
+        assert_eq!(slots, [(2, size), (12, size), (22, size)]);
+        assert_eq!(rows.len(), 32);
+        let text: Vec<(usize, &str)> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !row.is_empty())
+            .map(|(index, row)| (index, row.as_str()))
+            .collect();
+        assert_eq!(
+            text,
+            [
+                (0, "00:00 alice"),
+                (1, "[image: photo.jpg 4000x3000]"),
+                (10, "▏ First"),
+                (11, "▏ www.example.org"),
+                (20, "▏ Second"),
+                (21, "▏ www.example.org"),
+                (30, "👍 1"),
+                (31, "💬 3"),
+            ]
+        );
+        let targets: Vec<PreviewKey> = render.targets(0).map(|(key, _)| key).collect();
+        assert_eq!(
+            targets,
+            [
+                PreviewKey::media(&id),
+                PreviewKey::link(&id, 0, LINK_IMAGE),
+                PreviewKey::link(&id, 1, OTHER_IMAGE),
+            ]
+        );
+
+        // On a pane of 12 rows the item with its previews would not fit: it
+        // keeps its text, its previews' rows, the chips and the thread's
+        // row, and has no target.
+        let short = Render {
+            height: 12,
+            ..render
+        };
+        let (rows, slots) = with_previews(short.rows(0));
+        assert_eq!(
+            rows,
+            [
+                "00:00 alice",
+                "[image: photo.jpg 4000x3000]",
+                "▏ First",
+                "▏ www.example.org",
+                "▏ Second",
+                "▏ www.example.org",
+                "👍 1",
+                "💬 3",
+            ]
+        );
+        assert!(slots.is_empty());
+        assert_eq!(short.targets(0).count(), 0);
+        // On a pane of 6 rows it is cut too, the thread's row still last.
+        let shorter = Render { height: 6, ..short };
+        assert_eq!(
+            with_previews(shorter.rows(0)).0,
+            [
+                "00:00 alice",
+                "[image: photo.jpg 4000x3000]",
+                "▏ First",
+                "▏ www.example.org",
+                "[+3 lines]",
+                "💬 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_preview_without_an_image_or_whose_image_failed_keeps_its_rows_alone() {
+        let id = ItemRef::Remote(EventId::new("$event0"));
+        let links = vec![
+            link("https://a.example/", Some("No image"), None, None),
+            link("https://b.example/", Some("Failed"), None, Some(LINK_IMAGE)),
+            link("https://c.example/", Some("Shown"), None, Some(LINK_IMAGE)),
+        ];
+        let entries = [with_links(remote(0, 1), links)];
+        let mut previews = tmux_previews(8);
+        previews.fail(PreviewRef {
+            item: id.clone(),
+            part: PreviewPart::Link {
+                index: 1,
+                image: LINK_IMAGE.to_owned(),
+            },
+        });
+        let zone = TimeZone::UTC;
+        let render = Render {
+            width: 60,
+            previews: Some(previews.layout()),
+            ..render(&entries, 40, &zone)
+        };
+        let rows = [
+            "00:00 alice",
+            "text",
+            "▏ No image",
+            "▏ a.example",
+            "▏ Failed",
+            "▏ b.example",
+            "▏ Shown",
+            "▏ c.example",
+        ];
+        let (lines, slots) = with_previews(render.rows(0));
+        assert_eq!(lines[..8], rows);
+        assert_eq!(lines.len(), 16);
+        assert_eq!(slots, [(8, Size::new(22, 8))]);
+        let targets: Vec<PreviewKey> = render.targets(0).map(|(key, _)| key).collect();
+        assert_eq!(targets, [PreviewKey::link(&id, 2, LINK_IMAGE)]);
+
+        // Without timeline images the rows alone.
+        let off = Render {
+            previews: None,
+            ..render
+        };
+        assert_eq!(
+            with_previews(off.rows(0)),
+            (rows.map(str::to_owned).to_vec(), vec![])
         );
     }
 

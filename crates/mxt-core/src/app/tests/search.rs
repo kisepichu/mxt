@@ -23,6 +23,7 @@ fn message_view(text: &str, matches: Vec<Range<usize>>) -> Effect {
     Effect::Ui(UiEffect::OpenView(ViewContent::Text {
         text: text.into(),
         matches,
+        previews: Vec::new(),
         reactions: Vec::new(),
     }))
 }
@@ -120,6 +121,7 @@ fn the_message_views_matches_are_in_its_text_not_in_the_reaction_lines() {
         vec![Effect::Ui(UiEffect::OpenView(ViewContent::Text {
             text: "hello, say hello".into(),
             matches: vec![0..5, 11..16],
+            previews: Vec::new(),
             reactions: vec!["👍 @hello:example.org".into()],
         }))]
     );

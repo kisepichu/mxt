@@ -20,8 +20,10 @@ macOS.
   direct messages by user ID, bridged ones included.
 - `gx` opens Matrix links and links to bridged Discord messages inside mxt.
 - A timeline with formatting, replies, edits, reactions, threads (`t`, or
-  `<CR>` on a message with replies) and read receipts, and a full-screen
-  view for long messages, images and who reacted.
+  `<CR>` on a message with replies), link previews that bridges send
+  (mxt never fetches the linked page or asks your homeserver for a
+  preview) and read receipts, and a full-screen view for long messages,
+  images and who reacted.
 - A composer with vim modes, Markdown, `@` mention completion and an
   external editor.
 - Reactions; editing, deleting and resending your messages; muting rooms
