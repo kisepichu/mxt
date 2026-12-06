@@ -6,6 +6,8 @@ networks. Encryption, sync and unread counts come from
 [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk). Linux and
 macOS.
 
+![mxt: replying in a Discord direct message, a reaction and a thread in a Slack channel, then the room picker for mentions](docs/demo.gif)
+
 ## Features
 
 - End-to-end encryption; the recovery key cross-signs the device and reads
@@ -107,6 +109,9 @@ Release archives, NixOS and home-manager, and build requirements:
 rust-analyzer, cargo-deny and prek). CI runs `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test` and
 `cargo deny check licenses advisories sources` on Linux and macOS.
+
+`demo/record.sh` records `docs/demo.gif` against a throwaway homeserver in
+Docker, with [kbdcast](https://github.com/kisepichu/kbdcast).
 
 ## License
 

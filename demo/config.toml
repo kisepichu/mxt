@@ -1,0 +1,4 @@
+# The demo account on the homeserver that record.sh starts.
+[account]
+user_id = "@sam:example.org"
+homeserver = "http://127.0.0.1:18008"
