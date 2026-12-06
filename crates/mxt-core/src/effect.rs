@@ -205,9 +205,11 @@ pub enum MatrixEffect {
         room: RoomId,
         item: ItemRef,
     },
-    /// The thread that holds `event`, from the room's event cache without a
-    /// request; answered with `Msg::ThreadFound`.
-    FindThread {
+    /// Where `event` is (design, "Going to the replied-to message"): from
+    /// the room's event cache, else with one request for the event;
+    /// answered with `Msg::EventLocated` or `Msg::LocateFailed`, never
+    /// `Msg::EffectFailed`.
+    LocateEvent {
         room: RoomId,
         event: EventId,
     },

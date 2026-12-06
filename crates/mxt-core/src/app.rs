@@ -42,7 +42,7 @@ pub use thread::ThreadView;
 use command_line::OpenLine;
 use composer::{Composer, MentionMenu, PendingSend};
 use join::JoinWait;
-use jumps::{JumpDirection, JumpList, JumpWait};
+use jumps::{Jump, JumpDirection, JumpList, JumpWait};
 use picker::OpenPicker;
 use previews::PreviewQueue;
 use search::Direction;
@@ -127,6 +127,15 @@ impl Confirm {
             Confirm::CreateDm { user } => format!("Create a direct message with {user}? (y/n)"),
         }
     }
+}
+
+/// `gd`'s question to the adapter (design, "Going to the replied-to
+/// message"): where `event` in `room` is, and the position its jump
+/// records, taken when `gd` was pressed.
+struct EventLookup {
+    room: RoomId,
+    event: EventId,
+    jump: Option<Jump>,
 }
 
 /// The UI state (design, "Domain model"), changed only by [`App::update`].
@@ -222,10 +231,9 @@ pub struct App {
     jumps: JumpList,
     /// The entry whose event loads, until the next key or paste.
     jump_wait: Option<JumpWait>,
-    /// The room and event of `gd`'s `FindThread`, until the next key or
-    /// paste, another room or the room's removal; an answer for anything
-    /// else is ignored.
-    reply_lookup: Option<(RoomId, EventId)>,
+    /// `gd`'s `LocateEvent`, until the next key or paste, another room or
+    /// the room's removal; an answer for another room or event is ignored.
+    event_lookup: Option<EventLookup>,
     /// The timeline previews being fetched: the shown timeline's wanted
     /// list, and the fetches in flight, for any room.
     previews: PreviewQueue,
@@ -275,7 +283,7 @@ impl App {
             join_wait: None,
             jumps: JumpList::default(),
             jump_wait: None,
-            reply_lookup: None,
+            event_lookup: None,
             previews: PreviewQueue::default(),
             settings,
         }
@@ -343,8 +351,11 @@ impl App {
             Msg::Invites(invites) => self.invites = invites,
             Msg::Joined { target, room, how } => self.joined(&target, room, how, &mut effects),
             Msg::NoDirectMessage { target, user } => self.no_direct_message(&target, user),
-            Msg::ThreadFound { room, event, root } => {
-                self.thread_found(&room, &event, root, &mut effects);
+            Msg::EventLocated { room, event, place } => {
+                self.event_located(&room, &event, place, &mut effects);
+            }
+            Msg::LocateFailed { room, event, error } => {
+                self.locate_failed(&room, &event, &error);
             }
         }
         effects
@@ -538,7 +549,7 @@ impl App {
         // the cursor never jumps under a user who has moved on.
         self.join_wait = None;
         self.jump_wait = None;
-        self.reply_lookup = None;
+        self.event_lookup = None;
         self.editor = editor;
         // The mention menu belongs to insert mode, and the tui reports the
         // editor mode with every key.
@@ -563,7 +574,7 @@ impl App {
         self.status_shown = false;
         self.join_wait = None;
         self.jump_wait = None;
-        self.reply_lookup = None;
+        self.event_lookup = None;
         self.editor = editor;
         if editor != Some(EditorMode::Insert) {
             self.cancel_completion();

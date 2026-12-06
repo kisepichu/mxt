@@ -5,11 +5,15 @@ use std::{fmt::Display, path::PathBuf, sync::Arc, time::Duration};
 
 use matrix_sdk::{
     Client, Room, RoomMemberships,
-    event_cache::EventCacheError,
     latest_events::LatestEventValue,
     notification_settings::{NotificationSettings, RoomNotificationMode},
     room::{Receipts, RoomMember},
-    ruma::{OwnedEventId, api::client::receipt::create_receipt, events::receipt::ReceiptThread},
+    ruma::{
+        OwnedEventId,
+        api::{client::receipt::create_receipt, error::ErrorKind},
+        events::{AnySyncTimelineEvent, receipt::ReceiptThread},
+        serde::Raw,
+    },
     serde_helpers::extract_thread_root,
 };
 use matrix_sdk_ui::Timeline;
@@ -17,11 +21,12 @@ use mxt_core::{
     effect::{MatrixEffect, Outgoing},
     ids::{EventId, RoomId, SendId, TimelineId, UserId},
     mention::Member,
-    msg::{Msg, SyncState},
+    msg::{EventPlace, Msg, SyncState},
     room::NotificationMode,
     settings::ReceiptKind,
     timeline::ItemRef,
 };
+use serde_json::Value;
 use tokio::{
     sync::{
         mpsc::{self, UnboundedReceiver, UnboundedSender},
@@ -350,8 +355,8 @@ async fn run_effects(
                     let (limit, to_core) = (files.preview_timeout, to_core.clone());
                     running.spawn(fetch_preview(client.clone(), open, room, item, limit, to_core));
                 }
-                Some(MatrixEffect::FindThread { room, event }) => {
-                    running.spawn(find_thread(client.clone(), room, event, to_core.clone()));
+                Some(MatrixEffect::LocateEvent { room, event }) => {
+                    running.spawn(locate_event(client.clone(), room, event, to_core.clone()));
                 }
                 Some(MatrixEffect::Recover(key)) => {
                     let client = client.clone();
@@ -774,33 +779,80 @@ async fn send_thread_receipt(
         .map_err(|error| without_url(error).into())
 }
 
-/// `MatrixEffect::FindThread`: answers `Msg::ThreadFound` with the root of
-/// the thread that holds `event`, from the room's event cache, in memory
-/// and in its store, without a request. An event it does not have, or a
-/// failure, which goes to `debug` only, answers that the event is in no
-/// thread.
-async fn find_thread(client: Client, room: RoomId, event: EventId, to_core: UnboundedSender<Msg>) {
-    let root = thread_root(&client, &room, &event)
-        .await
-        .unwrap_or_else(|error| {
-            debug!("Looking for the thread of a replied-to message failed: {error}");
-            None
-        });
-    let _ = to_core.send(Msg::ThreadFound { room, event, root });
+/// `MatrixEffect::LocateEvent` (design, "Going to the replied-to message"):
+/// answers `Msg::EventLocated` with where `event` is, or `Msg::LocateFailed`
+/// with the brief error, logged as a failed page of older messages is.
+async fn locate_event(client: Client, room: RoomId, event: EventId, to_core: UnboundedSender<Msg>) {
+    let answer = match event_place(&client, &room, &event).await {
+        Ok(place) => Msg::EventLocated { room, event, place },
+        Err(error) => {
+            let brief = error.brief().to_string();
+            warn!("Looking up the replied-to message failed: {brief}");
+            debug!("Looking up the replied-to message failed: {error}");
+            Msg::LocateFailed {
+                room,
+                event,
+                error: brief,
+            }
+        }
+    };
+    let _ = to_core.send(answer);
 }
 
-async fn thread_root(
-    client: &Client,
-    room: &RoomId,
-    event: &EventId,
-) -> Result<Option<EventId>, Error> {
+/// Where `event` is, read with `Room::load_or_fetch_event` (matrix-sdk
+/// `room/mod.rs:826-858`): from the room's event cache, in memory and in
+/// its store, and only when the cache lacks it with one
+/// `GET /rooms/{roomId}/event/{eventId}` (`Room::event`, `:805-818`), which
+/// decrypts it and leaves the cache alone (`:845-857`). An event the main
+/// timeline never shows is `Unknown`; otherwise its thread relation, which
+/// a decrypted event keeps, tells its thread. A 404 `M_NOT_FOUND` or a 403
+/// `M_FORBIDDEN` is `Unknown` too, logged at `debug`; any other failure is
+/// the error, since it says nothing about where the event is.
+async fn event_place(client: &Client, room: &RoomId, event: &EventId) -> Result<EventPlace, Error> {
     let room = sdk_room(client, room)?;
     let event = event_id(event)?;
-    let cache_error = |error: EventCacheError| Error::Timeline(error.into());
-    let (cache, _drop_handles) = room.event_cache().await.map_err(cache_error)?;
-    let found = cache.find_event(&event).await.map_err(cache_error)?;
-    let root = found.and_then(|found| extract_thread_root(found.raw()));
-    Ok(root.map(|root| EventId::new(root.as_str())))
+    let found = match room.load_or_fetch_event(&event, None).await {
+        Ok(found) => found,
+        Err(error) => {
+            return match error.client_api_error_kind() {
+                Some(kind @ (ErrorKind::NotFound | ErrorKind::Forbidden)) => {
+                    debug!(
+                        "The homeserver refused the replied-to message: {}",
+                        kind.errcode()
+                    );
+                    Ok(EventPlace::Unknown)
+                }
+                _ => Err(without_url(error).into()),
+            };
+        }
+    };
+    if never_shown(found.raw()) {
+        return Ok(EventPlace::Unknown);
+    }
+    Ok(match extract_thread_root(found.raw()) {
+        Some(root) => EventPlace::Thread(EventId::new(root.as_str())),
+        None => EventPlace::Main,
+    })
+}
+
+/// Whether the main timeline never shows the event, so loading it would
+/// page through the whole room for nothing: a state event (it has a
+/// `state_key`), a reaction, a redaction, or an edit, whose relation an
+/// encrypted event keeps in the clear. Read as JSON, as `bridges` reads
+/// state contents.
+fn never_shown(raw: &Raw<AnySyncTimelineEvent>) -> bool {
+    let field = |name: &str| raw.get_field::<Value>(name).ok().flatten();
+    if field("state_key").is_some() {
+        return true;
+    }
+    if field("type")
+        .as_ref()
+        .and_then(Value::as_str)
+        .is_some_and(|kind| matches!(kind, "m.reaction" | "m.room.redaction"))
+    {
+        return true;
+    }
+    field("content").is_some_and(|content| content["m.relates_to"]["rel_type"] == "m.replace")
 }
 
 /// The fully read marker and a receipt of the configured kind, both on `event`.

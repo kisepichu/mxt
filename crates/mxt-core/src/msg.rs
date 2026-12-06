@@ -51,6 +51,19 @@ pub enum JoinedHow {
     Created,
 }
 
+/// Where `MatrixEffect::LocateEvent` found an event (design, "Going to the
+/// replied-to message").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventPlace {
+    /// In no thread: an entry of the main timeline.
+    Main,
+    /// A reply in the thread with this root.
+    Thread(EventId),
+    /// The homeserver refuses the event (404 or 403), or the main timeline
+    /// never shows it (a state event, a reaction, a redaction, an edit).
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Msg {
     /// `editor` is `Some` while an editor (composer or message view) has focus.
@@ -216,12 +229,19 @@ pub enum Msg {
         target: String,
         user: UserId,
     },
-    /// The thread that holds `event` in `room`, answering
-    /// `MatrixEffect::FindThread`: its root, or `None` for an event in no
-    /// thread or one the event cache does not have.
-    ThreadFound {
+    /// Where `event` in `room` is, answering `MatrixEffect::LocateEvent`.
+    EventLocated {
         room: RoomId,
         event: EventId,
-        root: Option<EventId>,
+        place: EventPlace,
+    },
+    /// `MatrixEffect::LocateEvent` for `event` in `room` failed otherwise
+    /// than with a 404 or a 403 (no answer in time, a 5xx, a rate limit, a
+    /// store error, an unknown room), so where the event is is not known;
+    /// `error` is for the status line.
+    LocateFailed {
+        room: RoomId,
+        event: EventId,
+        error: String,
     },
 }

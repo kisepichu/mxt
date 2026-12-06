@@ -176,7 +176,7 @@ enum Reach {
 impl App {
     /// The position a jump records: the shown timeline and the remote event
     /// under its cursor; `None` while no room is open.
-    fn position(&self) -> Option<Jump> {
+    pub(super) fn position(&self) -> Option<Jump> {
         let timeline = self.shown_timeline()?;
         let event = match self.timeline.cursor_item().map(|item| &item.id) {
             Some(ItemRef::Remote(event)) => Some(event.clone()),
@@ -189,8 +189,14 @@ impl App {
     /// or closing a thread, `gg`, `G`, a search or `gd` in the timeline.
     pub(super) fn record_jump(&mut self) {
         if let Some(position) = self.position() {
-            self.jumps.record(position);
+            self.record_position(position);
         }
+    }
+
+    /// Records `jump`, a position taken before the jump that it records:
+    /// `gd`'s, taken when the key was pressed.
+    pub(super) fn record_position(&mut self, jump: Jump) {
+        self.jumps.record(jump);
     }
 
     /// `jump.back` and `jump.forward`. Back from the newest position first

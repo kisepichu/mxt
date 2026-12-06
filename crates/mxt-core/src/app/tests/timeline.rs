@@ -1,6 +1,7 @@
 use super::*;
 use crate::effect::ViewContent;
 use crate::ids::{EventId, TxnId, UserId};
+use crate::msg::EventPlace;
 use crate::rich::{Block, Inline, RichText, Style};
 use crate::timeline::{
     ItemRef, MessageContent, ReactionGroup, ReplyPreview, TimelineDiff, TimelineEntry, TimelineItem,
@@ -675,20 +676,28 @@ fn gd_jumps_to_a_loaded_reply_target_and_reports_a_missing_one() {
     };
     let mut app = opened();
     reset(&mut app, vec![msg(1), divider(), reply(2, 1), reply(3, 9)]);
-    // Not in the timeline: the adapter says in which thread, here none.
-    let find = Effect::Matrix(MatrixEffect::FindThread {
-        room: id("!c:example.org"),
+    // Not in the timeline: the adapter says where it is, here in no thread,
+    // or where the timeline never shows it.
+    let room = id("!c:example.org");
+    let locate = Effect::Matrix(MatrixEffect::LocateEvent {
+        room: room.clone(),
         event: event(9),
     });
-    assert_eq!(no_timers(keys(&mut app, "gd")), vec![find]);
-    assert_eq!(status(&app), None);
-    app.update(Msg::ThreadFound {
-        room: id("!c:example.org"),
-        event: event(9),
-        root: None,
-    });
-    assert_eq!(status(&app), Some("The replied-to message is not loaded"));
-    assert_eq!(cursor_body(&app), "message 3");
+    for place in [EventPlace::Main, EventPlace::Unknown] {
+        assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate.clone()]);
+        assert_eq!(status(&app), None);
+        let located = Msg::EventLocated {
+            room: room.clone(),
+            event: event(9),
+            place: place.clone(),
+        };
+        assert_eq!(app.update(located), vec![], "{place:?}");
+        assert_eq!(status(&app), Some("The replied-to message is not loaded"));
+        assert_eq!(cursor_body(&app), "message 3");
+    }
+    // No jump.
+    keys(&mut app, "<C-o>");
+    assert_eq!(status(&app), Some("No older jump"));
     keys(&mut app, "kgd");
     assert_eq!(app.timeline_cursor(), Some(0));
     assert!(!app.timeline_follows());

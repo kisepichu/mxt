@@ -8,6 +8,13 @@ marked **Breaking:**.
 
 ## [Unreleased]
 
+### Changed
+
+- `gd` on a reply to a message in a thread finds that thread even when mxt
+  has not loaded the message, by asking your homeserver for the message
+  once; it said that the message was not loaded. When asking fails, the
+  status line says `Could not look up the replied-to message: …`.
+
 ### Security
 
 - The `curve25519-dalek` crate, which end-to-end encryption uses through

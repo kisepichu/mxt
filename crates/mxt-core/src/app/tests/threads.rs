@@ -13,6 +13,7 @@ use crate::action::FocusMode;
 use crate::effect::{Outgoing, OutgoingKind, ViewContent};
 use crate::ids::{EventId, SendId};
 use crate::mention::render_mentions;
+use crate::msg::EventPlace;
 use crate::timeline::{
     Draft, ItemRef, MessageContent, ReplyPreview, ThreadSummary, TimelineDiff, TimelineEntry,
     TimelineItem,
@@ -203,6 +204,21 @@ fn cursor_event(app: &App) -> Option<EventId> {
 }
 fn on(n: u32) -> Option<EventId> {
     Some(event(n))
+}
+/// `gd`'s question about `$<n>` in `!c`.
+fn locate(n: u32) -> Effect {
+    Effect::Matrix(MatrixEffect::LocateEvent {
+        room: id(C),
+        event: event(n),
+    })
+}
+/// The answer to `gd`'s question about `$<n>` in `room`.
+fn located(room: &str, n: u32, place: EventPlace) -> Msg {
+    Msg::EventLocated {
+        room: id(room),
+        event: event(n),
+        place,
+    }
 }
 /// The main timeline of `on_the_root`.
 fn main_entries() -> Vec<TimelineEntry> {
@@ -809,17 +825,9 @@ fn gd_to_a_message_in_a_thread_opens_that_thread() {
         &mut app,
         vec![msg(1), with_replies(1, msg(2)), reply(3, 20)],
     );
-    let find = Effect::Matrix(MatrixEffect::FindThread {
-        room: id(C),
-        event: event(20),
-    });
-    assert_eq!(no_timers(keys(&mut app, "gd")), vec![find]);
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(20)]);
     assert_eq!(status(&app), None);
-    let found = app.update(Msg::ThreadFound {
-        room: id(C),
-        event: event(20),
-        root: Some(event(2)),
-    });
+    let found = app.update(located(C, 20, EventPlace::Thread(event(2))));
     assert_eq!(found, vec![subscribe(2), paginate_thread(2)]);
     assert_eq!(status(&app), Some("Loading older messages…"));
     thread_reset(&mut app, 2, vec![msg(2), msg(20), msg(21)]);
@@ -847,16 +855,8 @@ fn gd_in_a_thread_to_a_message_in_another_thread_opens_that_thread() {
     );
     keys(&mut app, "kt");
     thread_reset(&mut app, 2, vec![msg(2), reply(10, 30)]);
-    let find = Effect::Matrix(MatrixEffect::FindThread {
-        room: id(C),
-        event: event(30),
-    });
-    assert_eq!(no_timers(keys(&mut app, "gd")), vec![find]);
-    let found = app.update(Msg::ThreadFound {
-        room: id(C),
-        event: event(30),
-        root: Some(event(3)),
-    });
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(30)]);
+    let found = app.update(located(C, 30, EventPlace::Thread(event(3))));
     assert_eq!(
         found,
         vec![unsubscribe(2), subscribe(3), paginate_thread(3)]
@@ -882,17 +882,13 @@ fn gd_ignores_answers_to_other_or_dropped_questions() {
         &mut app,
         vec![msg(1), with_replies(1, msg(2)), reply(3, 20)],
     );
-    let found = |room: &str, n: u32, root: Option<u32>| Msg::ThreadFound {
-        room: id(room),
-        event: event(n),
-        root: root.map(event),
-    };
+    let in_thread = || EventPlace::Thread(event(2));
     keys(&mut app, "gd");
-    assert_eq!(app.update(found(A, 20, Some(2))), vec![]);
-    assert_eq!(app.update(found(C, 21, Some(2))), vec![]);
+    assert_eq!(app.update(located(A, 20, in_thread())), vec![]);
+    assert_eq!(app.update(located(C, 21, in_thread())), vec![]);
     // A key drops the question.
     keys(&mut app, "k");
-    assert_eq!(app.update(found(C, 20, Some(2))), vec![]);
+    assert_eq!(app.update(located(C, 20, in_thread())), vec![]);
     assert_eq!(app.shown_timeline(), Some(main_of(C)));
     assert_eq!(status(&app), None);
 
@@ -900,9 +896,67 @@ fn gd_ignores_answers_to_other_or_dropped_questions() {
     keys(&mut app, "t");
     thread_reset(&mut app, 2, vec![msg(2), reply(10, 30)]);
     keys(&mut app, "gd");
-    assert_eq!(app.update(found(C, 30, Some(2))), vec![]);
+    assert_eq!(app.update(located(C, 30, in_thread())), vec![]);
     assert_eq!(status(&app), Some("The replied-to message is not loaded"));
     assert_eq!(app.shown_timeline(), Some(thread_of(C, 2)));
+}
+
+#[test]
+fn gd_says_when_the_lookup_fails_and_records_no_jump() {
+    let mut app = opened();
+    reset(&mut app, vec![msg(1), reply(3, 20)]);
+    let failed = |n: u32| Msg::LocateFailed {
+        room: id(C),
+        event: event(n),
+        error: "the request failed".into(),
+    };
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(20)]);
+    assert_eq!(app.update(failed(21)), vec![]);
+    assert_eq!(status(&app), None);
+    assert_eq!(app.update(failed(20)), vec![]);
+    assert_eq!(
+        app.status(),
+        Some(&StatusMessage {
+            kind: StatusKind::Error,
+            text: "Could not look up the replied-to message: the request failed".into(),
+        })
+    );
+    assert_eq!(cursor_event(&app), on(3));
+    // The question is answered: a later answer to it does nothing.
+    let late = located(C, 20, EventPlace::Thread(event(2)));
+    assert_eq!(app.update(late), vec![]);
+    keys(&mut app, "<C-o>");
+    assert_eq!(status(&app), Some("No older jump"));
+}
+
+#[test]
+fn gd_records_the_position_taken_when_it_was_pressed() {
+    let mut app = opened();
+    reset(
+        &mut app,
+        vec![msg(1), with_replies(1, msg(2)), reply(3, 20)],
+    );
+    // The cursor follows the newest message, the reply.
+    assert!(app.timeline_follows());
+    assert_eq!(no_timers(keys(&mut app, "gd")), vec![locate(20)]);
+    // A message arrives during the lookup, and the cursor follows it.
+    app.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![TimelineDiff::PushBack(msg(4))],
+    });
+    assert_eq!(cursor_event(&app), on(4));
+    assert_eq!(
+        app.update(located(C, 20, EventPlace::Thread(event(2)))),
+        vec![subscribe(2), paginate_thread(2)]
+    );
+    thread_reset(&mut app, 2, vec![msg(2), msg(20)]);
+    assert_eq!(cursor_event(&app), on(20));
+    // Back to the reply, not to the message that arrived.
+    keys(&mut app, "<C-o>");
+    assert_eq!(
+        (app.shown_timeline(), cursor_event(&app)),
+        (Some(main_of(C)), on(3))
+    );
 }
 
 #[test]

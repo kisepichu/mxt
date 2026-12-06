@@ -1,21 +1,24 @@
 //! Threads (design, "Threads"): replies in threads are no entries of the
 //! main timeline, and their root carries the thread's summary; a thread's
-//! own timeline, sending and uploading into it, its receipts, and finding
-//! the thread of an event. The client is built as mxt builds it, without
-//! the SDK's thread support, which the design's risk "Thread features
-//! without the SDK's thread support" relies on.
+//! own timeline, sending and uploading into it, its receipts, and locating
+//! an event. The client is built as mxt builds it, without the SDK's
+//! thread support, which the design's risk "Thread features without the
+//! SDK's thread support" relies on.
 
 use std::num::NonZeroU32;
 
 use matrix_sdk::{
+    deserialized_responses::TimelineEvent,
     ruma::{
-        api::client::receipt::create_receipt::v3::ReceiptType, events::receipt::ReceiptThread,
+        api::client::receipt::create_receipt::v3::ReceiptType,
+        events::{receipt::ReceiptThread, room::message::RoomMessageEventContentWithoutRelation},
         mxc_uri,
     },
     test_utils::mocks::{RoomMessagesResponseTemplate, RoomRelationsResponseTemplate},
 };
 use mxt_core::{ids::Timestamp, timeline::ThreadSummary};
 use serde_json::json;
+use wiremock::ResponseTemplate;
 
 use super::*;
 
@@ -487,8 +490,53 @@ async fn a_threads_unthreaded_receipt_is_one_request_without_the_thread() {
     adapter.server.server().verify().await;
 }
 
+/// The answer to `LocateEvent` for `event` in `ROOM`.
+async fn locate(adapter: &mut Adapter, event: &str) -> Msg {
+    adapter.effect(MatrixEffect::LocateEvent {
+        room: room(),
+        event: EventId::new(event),
+    });
+    adapter.core.report().await
+}
+
+fn located(event: &str, place: EventPlace) -> Msg {
+    Msg::EventLocated {
+        room: room(),
+        event: EventId::new(event),
+        place,
+    }
+}
+
+/// A homeserver's error response with `errcode`.
+fn refusal(status: u16, errcode: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status).set_body_json(json!({
+        "errcode": errcode,
+        "error": "Refused",
+    }))
+}
+
+/// Bob's events in `ROOM`, as the homeserver gives them by their ID.
+fn bobs_events() -> EventFactory {
+    let room_id = ruma::RoomId::parse(ROOM).unwrap();
+    let bob = ruma::UserId::parse(BOB).unwrap();
+    EventFactory::new().room(&room_id).sender(&bob)
+}
+
+/// Mounts the answer to one request for `event`.
+async fn serve_event(adapter: &Adapter, event: TimelineEvent) {
+    adapter
+        .server
+        .mock_room_event()
+        .room(ruma::RoomId::parse(ROOM).unwrap())
+        .match_event_id()
+        .ok(event)
+        .expect(1)
+        .mount()
+        .await;
+}
+
 #[tokio::test]
-async fn find_thread_answers_from_the_event_cache_without_a_request() {
+async fn locate_event_answers_from_the_event_cache_without_a_request() {
     let mut adapter = Adapter::without_rooms().await;
     let plain = "$plain:example.org";
     sync(
@@ -508,33 +556,152 @@ async fn find_thread_answers_from_the_event_cache_without_a_request() {
             item(entries, &remote(plain)).is_some()
         })
         .await;
+    adapter
+        .server
+        .mock_room_event()
+        .ok_with_template(refusal(404, "M_NOT_FOUND"))
+        .expect(0)
+        .mount()
+        .await;
 
-    for (event, root) in [
-        (FIRST, Some(ROOT)),
-        (plain, None),
-        (ROOT, None),
-        ("$unknown:example.org", None),
+    for (event, place) in [
+        (FIRST, EventPlace::Thread(EventId::new(ROOT))),
+        (plain, EventPlace::Main),
+        (ROOT, EventPlace::Main),
     ] {
-        adapter.effect(MatrixEffect::FindThread {
-            room: room(),
-            event: EventId::new(event),
-        });
         assert_eq!(
-            adapter.core.report().await,
-            Msg::ThreadFound {
-                room: room(),
-                event: EventId::new(event),
-                root: root.map(EventId::new),
-            },
+            locate(&mut adapter, event).await,
+            located(event, place),
             "{event}"
         );
     }
-    let requests = adapter.server.server().received_requests().await;
-    let fetches: Vec<String> = requests
-        .unwrap_or_default()
-        .iter()
-        .map(|request| request.url.path().to_owned())
-        .filter(|path| path.contains("/event/") || path.contains("/context/"))
-        .collect();
-    assert_eq!(fetches, Vec::<String>::new());
+    adapter.server.server().verify().await;
+}
+
+#[tokio::test]
+async fn locate_event_reads_an_event_the_cache_lacks_with_one_request() {
+    let mut adapter = Adapter::start().await;
+    let factory = bobs_events();
+    let (threaded, plain) = ("$threaded:example.org", "$plain:example.org");
+    let in_thread = factory
+        .text_msg("in a thread")
+        .event_id(&sdk_event(threaded))
+        .in_thread(&sdk_event(ROOT), &sdk_event(ROOT));
+    serve_event(&adapter, in_thread.into_event()).await;
+    let in_no_thread = factory.text_msg("in no thread").event_id(&sdk_event(plain));
+    serve_event(&adapter, in_no_thread.into_event()).await;
+
+    assert_eq!(
+        locate(&mut adapter, threaded).await,
+        located(threaded, EventPlace::Thread(EventId::new(ROOT)))
+    );
+    assert_eq!(
+        locate(&mut adapter, plain).await,
+        located(plain, EventPlace::Main)
+    );
+    adapter.server.server().verify().await;
+}
+
+#[tokio::test]
+async fn locate_event_answers_unknown_for_events_the_main_timeline_never_shows() {
+    let mut adapter = Adapter::start().await;
+    let factory = bobs_events();
+    let target = sdk_event(SENT);
+    let (topic, reaction, redaction, edit) = (
+        "$topic:example.org",
+        "$reaction:example.org",
+        "$redaction:example.org",
+        "$edit:example.org",
+    );
+    let fixed = RoomMessageEventContentWithoutRelation::text_plain("hello!");
+    for event in [
+        factory
+            .room_topic("Plans")
+            .event_id(&sdk_event(topic))
+            .into_event(),
+        factory
+            .reaction(&target, "👍")
+            .event_id(&sdk_event(reaction))
+            .into_event(),
+        factory
+            .redaction(&target)
+            .event_id(&sdk_event(redaction))
+            .into_event(),
+        factory
+            .text_msg("* hello!")
+            .edit(&target, fixed)
+            .event_id(&sdk_event(edit))
+            .into_event(),
+    ] {
+        serve_event(&adapter, event).await;
+    }
+
+    for event in [topic, reaction, redaction, edit] {
+        assert_eq!(
+            locate(&mut adapter, event).await,
+            located(event, EventPlace::Unknown),
+            "{event}"
+        );
+    }
+    adapter.server.server().verify().await;
+}
+
+#[tokio::test]
+async fn locate_event_answers_unknown_when_the_homeserver_refuses_the_event() {
+    let mut adapter = Adapter::start().await;
+    let missing = "$missing:example.org";
+    for (status, errcode) in [(404, "M_NOT_FOUND"), (403, "M_FORBIDDEN")] {
+        // Verified when dropped, at the end of each round.
+        let _refused = adapter
+            .server
+            .mock_room_event()
+            .ok_with_template(refusal(status, errcode))
+            .expect(1)
+            .mount_as_scoped()
+            .await;
+        assert_eq!(
+            locate(&mut adapter, missing).await,
+            located(missing, EventPlace::Unknown),
+            "{errcode}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn locate_event_answers_locate_failed_for_other_failures() {
+    let mut adapter = Adapter::start().await;
+    // Not `error500()`: before `ok_with_template` adds the path, the mock
+    // answers every `GET`. The test client does not retry.
+    adapter
+        .server
+        .mock_room_event()
+        .ok_with_template(refusal(500, "M_UNKNOWN"))
+        .expect(1)
+        .mount()
+        .await;
+    let event = "$event:example.org";
+    assert_eq!(
+        locate(&mut adapter, event).await,
+        Msg::LocateFailed {
+            room: room(),
+            event: EventId::new(event),
+            error: "the homeserver answered 500 M_UNKNOWN".into(),
+        }
+    );
+    adapter.server.server().verify().await;
+
+    // A room the client does not know, without a request.
+    let other = RoomId::new("!other:example.org");
+    adapter.effect(MatrixEffect::LocateEvent {
+        room: other.clone(),
+        event: EventId::new(event),
+    });
+    assert_eq!(
+        adapter.core.report().await,
+        Msg::LocateFailed {
+            room: other,
+            event: EventId::new(event),
+            error: "the room is not known to this client".into(),
+        }
+    );
 }
