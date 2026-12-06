@@ -24,7 +24,7 @@ use mxt_core::{
     msg::{EventPlace, Msg, SyncState},
     room::NotificationMode,
     settings::ReceiptKind,
-    timeline::ItemRef,
+    timeline::{ItemRef, PreviewRef},
 };
 use serde_json::Value;
 use tokio::{
@@ -54,6 +54,18 @@ pub struct Matrix {
     sync: SyncLoop,
 }
 
+/// The settings of the configuration that the adapter obeys.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// `ui.read_receipts`: the receipts it sends.
+    pub receipts: ReceiptKind,
+    /// `ui.timeline.link_previews`: whether timeline items carry the link
+    /// previews of their messages (design, "Link previews" in "Matrix
+    /// adapter"); off, nothing reads them, so nothing shows or fetches
+    /// them.
+    pub link_previews: bool,
+}
+
 impl Matrix {
     /// Starts the tasks that turn the joined rooms, the sync responses and
     /// room info updates into `Msg::RoomUpserted` / `Msg::RoomRemoved`,
@@ -61,7 +73,7 @@ impl Matrix {
     /// loop's state into `Msg::SyncState`, and edits, reactions and
     /// redactions that fail for good, and uploads, into `Msg::EffectFailed`
     /// (see `send_queue`). The effects sent to `effects` run in the
-    /// background; failures arrive as
+    /// background, as `options` says; failures arrive as
     /// `Msg::EffectFailed`, and sends are answered with `Msg::SendQueued` or
     /// `Msg::SendFailed`, an edit of a sent message only when it leaves the
     /// send queue. Downloads are saved in `download_dir`
@@ -70,7 +82,7 @@ impl Matrix {
     pub async fn start(
         client: Client,
         sync: SyncLoop,
-        receipts: ReceiptKind,
+        options: Options,
         download_dir: PathBuf,
         home: PathBuf,
         to_core: UnboundedSender<Msg>,
@@ -90,7 +102,7 @@ impl Matrix {
             &mut tasks,
             client.clone(),
             settings,
-            receipts,
+            options,
             files,
             to_core.clone(),
             effects,
@@ -175,7 +187,7 @@ fn spawn_send_paths(
     tasks: &mut JoinSet<()>,
     client: Client,
     settings: NotificationSettings,
-    receipts: ReceiptKind,
+    options: Options,
     files: Files,
     to_core: UnboundedSender<Msg>,
     effects: UnboundedReceiver<MatrixEffect>,
@@ -187,7 +199,7 @@ fn spawn_send_paths(
         client.send_queue().subscribe(),
         to_core.clone(),
     ));
-    let effects = run_effects(client, settings, receipts, files, edits, to_core, effects);
+    let effects = run_effects(client, settings, options, files, edits, to_core, effects);
     tasks.spawn(effects);
 }
 
@@ -206,12 +218,16 @@ enum Queued {
 async fn run_effects(
     client: Client,
     settings: NotificationSettings,
-    receipts: ReceiptKind,
+    options: Options,
     files: Files,
     edits: Edits,
     to_core: UnboundedSender<Msg>,
     mut queue: UnboundedReceiver<MatrixEffect>,
 ) {
+    let Options {
+        receipts,
+        link_previews,
+    } = options;
     let mut running = JoinSet::new();
     let (sends, to_send) = mpsc::unbounded_channel();
     running.spawn(send_messages(to_send, edits, to_core.clone()));
@@ -229,7 +245,7 @@ async fn run_effects(
                     if let Some(previous) = main.take() {
                         previous.stop().await;
                     }
-                    main = subscribe(&client, TimelineId::main(room), &to_core).await;
+                    main = subscribe(&client, TimelineId::main(room), &to_core, link_previews).await;
                 }
                 Some(MatrixEffect::UnsubscribeTimeline(room)) => {
                     if let Some(open) = main.take_if(|open| *open.room() == room) {
@@ -241,7 +257,7 @@ async fn run_effects(
                         previous.stop().await;
                     }
                     let id = TimelineId { room, thread: Some(root) };
-                    thread = subscribe(&client, id, &to_core).await;
+                    thread = subscribe(&client, id, &to_core, link_previews).await;
                 }
                 Some(MatrixEffect::UnsubscribeThread { room, root }) => {
                     let id = TimelineId { room, thread: Some(root) };
@@ -350,10 +366,11 @@ async fn run_effects(
                     };
                     running.spawn(answered(&to_core, "Loading the image failed", fetched));
                 }
-                Some(MatrixEffect::FetchPreview { room, item }) => {
+                Some(MatrixEffect::FetchPreview { room, preview }) => {
                     let open = ItemTimelines::of(&main, &thread, &room);
                     let (limit, to_core) = (files.preview_timeout, to_core.clone());
-                    running.spawn(fetch_preview(client.clone(), open, room, item, limit, to_core));
+                    let fetched = fetch_preview(client.clone(), open, room, preview, limit, to_core);
+                    running.spawn(fetched);
                 }
                 Some(MatrixEffect::LocateEvent { room, event }) => {
                     running.spawn(locate_event(client.clone(), room, event, to_core.clone()));
@@ -436,32 +453,37 @@ where
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `MatrixEffect::FetchPreview`: answers `Msg::PreviewFetched` with the
-/// item's image from the timeline that holds it (see `ItemTimelines`), or
-/// `Msg::PreviewFailed` for any failure and when the fetch takes longer
-/// than `limit`, which only `debug` logs: a room can hold many, and the
-/// item shows its text line instead (design, "Logging").
+/// preview's image from the timeline that holds its item (see
+/// `ItemTimelines`), or `Msg::PreviewFailed` for any failure and when the
+/// fetch takes longer than `limit`, which only `debug` logs, with the item
+/// alone, never a link preview's image: a room can hold many, and the
+/// timeline leaves the preview out instead (design, "Logging").
 async fn fetch_preview(
     client: Client,
     open: Result<ItemTimelines, Error>,
     room: RoomId,
-    item: ItemRef,
+    preview: PreviewRef,
     limit: Duration,
     to_core: UnboundedSender<Msg>,
 ) {
     let fetched = async {
-        let timeline = open?.holding(&item).await;
-        media::fetch_preview(&client, &timeline, &item).await
+        let timeline = open?.holding(&preview.item).await;
+        media::fetch_preview(&client, &timeline, &preview).await
     };
     let fetched = tokio::time::timeout(limit, fetched).await;
     let answer = match fetched {
-        Ok(Ok(bytes)) => Msg::PreviewFetched { room, item, bytes },
+        Ok(Ok(bytes)) => Msg::PreviewFetched {
+            room,
+            preview,
+            bytes,
+        },
         Ok(Err(error)) => {
-            debug!(?item, "a timeline preview could not be fetched: {error}");
-            Msg::PreviewFailed { room, item }
+            debug!(item = ?preview.item, "a timeline preview could not be fetched: {error}");
+            Msg::PreviewFailed { room, preview }
         }
         Err(_) => {
-            debug!(?item, "a timeline preview timed out after {limit:?}");
-            Msg::PreviewFailed { room, item }
+            debug!(item = ?preview.item, "a timeline preview timed out after {limit:?}");
+            Msg::PreviewFailed { room, preview }
         }
     };
     let _ = to_core.send(answer);
@@ -695,19 +717,21 @@ fn member(member: &RoomMember) -> Member {
     }
 }
 
-/// The timeline `id`, the room's main timeline or a thread's; classic sync
+/// The timeline `id`, the room's main timeline or a thread's, its items
+/// with their link previews when `link_previews` is on; classic sync
 /// delivers every room's events already.
 async fn subscribe(
     client: &Client,
     id: TimelineId,
     to_core: &UnboundedSender<Msg>,
+    link_previews: bool,
 ) -> Option<Subscription> {
     let what = match id.thread {
         None => "Opening the room failed",
         Some(_) => "Opening the thread failed",
     };
     let started = match sdk_room(client, &id.room) {
-        Ok(sdk_room) => Subscription::start(&sdk_room, id, to_core.clone()).await,
+        Ok(sdk_room) => Subscription::start(&sdk_room, id, to_core.clone(), link_previews).await,
         Err(error) => Err(error),
     };
     started

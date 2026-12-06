@@ -33,7 +33,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::previews::{Placed, PreviewLayout, Previews, Target};
+use crate::previews::{Placed, PreviewKey, PreviewLayout, Previews, Target};
 use crate::view::{BOLD, DIM, ERROR, PLAIN, fit, grapheme_width, text_width};
 
 /// `ui.time_format` when the configuration has none.
@@ -348,7 +348,7 @@ impl<'a> Window<'a> {
     /// Where the previews go on the pane.
     fn placed(&self) -> impl Iterator<Item = Placed<'a>> {
         self.slots().map(|(top, _, slot)| Placed {
-            item: slot.item,
+            preview: slot.preview,
             top: top + isize::try_from(slot.offset).unwrap_or(isize::MAX),
             target: slot.target,
         })
@@ -356,12 +356,15 @@ impl<'a> Window<'a> {
 
     /// The targets of the remote items among the entries with a row on the
     /// pane's `height` rows, top to bottom.
-    fn on_pane(&self, height: isize) -> impl Iterator<Item = (&'a ItemRef, Target)> {
+    fn on_pane(&self, height: isize) -> impl Iterator<Item = (PreviewKey<'a>, Target)> {
         self.slots()
             .filter(move |&(top, len, slot)| {
-                len > 0 && top + len > 0 && top < height && matches!(slot.item, ItemRef::Remote(_))
+                len > 0
+                    && top + len > 0
+                    && top < height
+                    && matches!(slot.preview.item, ItemRef::Remote(_))
             })
-            .map(|(_, _, slot)| (slot.item, slot.target))
+            .map(|(_, _, slot)| (slot.preview, slot.target))
     }
 }
 
@@ -384,11 +387,11 @@ impl<'a> Rows<'a> {
     }
 }
 
-/// The blank rows an image item reserves for its preview: from `offset`,
-/// as many as `target`'s height.
+/// The blank rows an item reserves for a preview: from `offset`, as many as
+/// `target`'s height.
 #[derive(Clone, Copy)]
 struct Slot<'a> {
-    item: &'a ItemRef,
+    preview: PreviewKey<'a>,
     offset: usize,
     target: Target,
 }
@@ -611,7 +614,10 @@ impl<'a> Render<'a, '_> {
     /// the pane (design, "Fetching"): among as many entries again above and
     /// below them, at least `MIN_MARGIN` each way, by distance from the
     /// pane, below first.
-    fn margin(&self, (first, last): (usize, usize)) -> impl Iterator<Item = (&'a ItemRef, Target)> {
+    fn margin(
+        &self,
+        (first, last): (usize, usize),
+    ) -> impl Iterator<Item = (PreviewKey<'a>, Target)> {
         let reach = (last - first + 1).max(MIN_MARGIN);
         (1..=reach)
             .flat_map(move |distance| [Some(last + distance), first.checked_sub(distance)])
@@ -623,7 +629,7 @@ impl<'a> Render<'a, '_> {
     /// The target of the preview of the remote image or sticker item at
     /// `index`, unless its preview failed or the item with it would not fit
     /// the pane.
-    fn target(&self, index: usize) -> Option<(&'a ItemRef, Target)> {
+    fn target(&self, index: usize) -> Option<(PreviewKey<'a>, Target)> {
         let TimelineEntry::Item(item) = &self.entries[index] else {
             return None;
         };
@@ -636,7 +642,7 @@ impl<'a> Render<'a, '_> {
             return None;
         }
         let slot = self.rows(index).preview?;
-        Some((slot.item, slot.target))
+        Some((slot.preview, slot.target))
     }
 
     /// The header, the reply preview, the body, an image's or a sticker's
@@ -674,7 +680,7 @@ impl<'a> Render<'a, '_> {
                 };
                 let matches = self.matches_in(name, IMAGE.len());
                 body.line(vec![Part::new(text, PLAIN)], &matches);
-                preview = self.reserve(&mut body, &item.id, *dimensions);
+                preview = self.reserve(&mut body, PreviewKey::media(&item.id), *dimensions);
             }
             MessageContent::File { name, size, .. } => {
                 let text = match size {
@@ -691,7 +697,7 @@ impl<'a> Render<'a, '_> {
                 let matches = self.matches_in(text, STICKER.len());
                 let line = format!("{STICKER}{text}]");
                 body.line(vec![Part::new(line, PLAIN)], &matches);
-                preview = self.reserve(&mut body, &item.id, *dimensions);
+                preview = self.reserve(&mut body, PreviewKey::media(&item.id), *dimensions);
             }
             MessageContent::Redacted
             | MessageContent::Undecryptable
@@ -717,18 +723,18 @@ impl<'a> Render<'a, '_> {
     }
 
     /// With previews on, the blank rows after an image's or a sticker's
-    /// line, which the preview of `item` is drawn over once kept, unless it
-    /// failed; where they start among the rows.
+    /// line, which `preview` is drawn over once kept, unless it failed;
+    /// where they start among the rows.
     fn reserve(
         &self,
         body: &mut Body<'a>,
-        item: &'a ItemRef,
+        preview: PreviewKey<'a>,
         dimensions: Option<(u32, u32)>,
     ) -> Option<Slot<'a>> {
         let width = u16::try_from(self.width).unwrap_or(u16::MAX);
-        let target = self.previews?.target(item, dimensions, width)?;
+        let target = self.previews?.target(preview, dimensions, width)?;
         let slot = Slot {
-            item,
+            preview,
             offset: body.rows.len(),
             target,
         };
@@ -1449,7 +1455,7 @@ mod tests {
     use crate::view::tests::{self as view, Screen, app, press};
     use mxt_core::ids::{EventId, RoomId, TimelineId, TxnId, UserId};
     use mxt_core::msg::Msg;
-    use mxt_core::timeline::{ReactionSender, TimelineDiff};
+    use mxt_core::timeline::{PreviewPart, PreviewRef, ReactionSender, TimelineDiff};
     use ratatui::layout::Size;
     use ratatui_image::FontSize;
 
@@ -1484,6 +1490,7 @@ mod tests {
             edited: false,
             send_state: None,
             thread_summary: None,
+            link_previews: Vec::new(),
         })
     }
 
@@ -2010,7 +2017,10 @@ mod tests {
             Box::new(|| {}),
         )
         .unwrap();
-        previews.fail(failed);
+        previews.fail(PreviewRef {
+            item: failed,
+            part: PreviewPart::Media,
+        });
         let zone = TimeZone::UTC;
         let render = Render {
             width: 60,

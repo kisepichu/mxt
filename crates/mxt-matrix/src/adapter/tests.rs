@@ -1,8 +1,8 @@
-//! The send queue paths, `:join`, `:leave`, the timeline previews and the
-//! notification modes against a mock homeserver (matrix-sdk's
-//! `MatrixMockServer` on 127.0.0.1): the effects run as `Matrix::start`
-//! runs them, without the sync loop and the room list, and the tests read
-//! what reaches the core.
+//! The send queue paths, `:join`, `:leave`, the timeline previews, the
+//! link previews and the notification modes against a mock homeserver
+//! (matrix-sdk's `MatrixMockServer` on 127.0.0.1): the effects run as
+//! `Matrix::start` runs them, without the sync loop and the room list, and
+//! the tests read what reaches the core.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -41,6 +41,7 @@ use crate::test_dir::TestDir;
 
 mod join;
 mod leave;
+mod link_previews;
 mod modes;
 mod previews;
 mod threads;
@@ -72,13 +73,13 @@ struct Adapter {
 
 impl Adapter {
     async fn start() -> Adapter {
-        Adapter::start_with(PREVIEW_TIMEOUT).await
+        Adapter::start_with(PREVIEW_TIMEOUT, true).await
     }
 
     /// `start`, with `preview_timeout` as the time a timeline preview's
-    /// fetch may take.
-    async fn start_with(preview_timeout: Duration) -> Adapter {
-        let mut adapter = Adapter::without_rooms_with(preview_timeout).await;
+    /// fetch may take, and `link_previews` as `ui.timeline.link_previews`.
+    async fn start_with(preview_timeout: Duration, link_previews: bool) -> Adapter {
+        let mut adapter = Adapter::without_rooms_with(preview_timeout, link_previews).await;
         let me = ruma::UserId::parse(ME).unwrap();
         let event = ruma::EventId::parse(SENT).unwrap();
         let message = EventFactory::new()
@@ -98,12 +99,13 @@ impl Adapter {
 
     /// The adapter of a client that knows no room yet.
     async fn without_rooms() -> Adapter {
-        Adapter::without_rooms_with(PREVIEW_TIMEOUT).await
+        Adapter::without_rooms_with(PREVIEW_TIMEOUT, true).await
     }
 
     /// `without_rooms`, with `preview_timeout` as the time a timeline
-    /// preview's fetch may take.
-    async fn without_rooms_with(preview_timeout: Duration) -> Adapter {
+    /// preview's fetch may take, and `link_previews` as
+    /// `ui.timeline.link_previews`.
+    async fn without_rooms_with(preview_timeout: Duration, link_previews: bool) -> Adapter {
         let server = MatrixMockServer::new().await;
         let me = ruma::UserId::parse(ME).unwrap();
         let client = server
@@ -134,7 +136,10 @@ impl Adapter {
             &mut tasks,
             client.clone(),
             settings,
-            ReceiptKind::Public,
+            Options {
+                receipts: ReceiptKind::Public,
+                link_previews,
+            },
             files,
             to_core,
             queue,

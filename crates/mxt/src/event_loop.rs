@@ -99,8 +99,8 @@ fn update(app: &mut App, tui: &mut Tui, senders: &Senders, queue: &mut VecDeque<
                         // draft, and every preview, so its queue goes on.
                         queue.push_back(match effect {
                             MatrixEffect::Send { id, .. } => Msg::SendFailed { id, error },
-                            MatrixEffect::FetchPreview { room, item } => {
-                                Msg::PreviewFailed { room, item }
+                            MatrixEffect::FetchPreview { room, preview } => {
+                                Msg::PreviewFailed { room, preview }
                             }
                             _ => Msg::EffectFailed { error },
                         });

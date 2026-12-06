@@ -10,7 +10,7 @@ use crate::keys::Key;
 use crate::mention::RenderedBody;
 use crate::resolver::TimerId;
 use crate::room::NotificationMode;
-use crate::timeline::{ItemRef, MediaBytes};
+use crate::timeline::{ItemRef, MediaBytes, PreviewRef};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -197,13 +197,14 @@ pub enum MatrixEffect {
         room: RoomId,
         item: ItemRef,
     },
-    /// The item's image for its preview in the timeline (design, "Images in
-    /// the timeline"), an image message's or a sticker's, a thumbnail when
-    /// there is one; answered with `Msg::PreviewFetched`, or with
-    /// `Msg::PreviewFailed` for any failure, never `Msg::EffectFailed`.
+    /// The image of `preview` for the timeline (design, "Images in the
+    /// timeline"): an image message's or a sticker's own, a thumbnail when
+    /// there is one, or the image of one of the item's link previews;
+    /// answered with `Msg::PreviewFetched`, or with `Msg::PreviewFailed`
+    /// for any failure, never `Msg::EffectFailed`.
     FetchPreview {
         room: RoomId,
-        item: ItemRef,
+        preview: PreviewRef,
     },
     /// Where `event` is (design, "Going to the replied-to message"): from
     /// the room's event cache, else with one request for the event;
@@ -303,16 +304,17 @@ pub enum UiEffect {
         item: ItemRef,
         bytes: MediaBytes,
     },
-    /// The fetched image of `item` for its preview in the timeline (design,
-    /// "Images in the timeline"), which the tui adapter decodes off the UI
-    /// thread.
+    /// The fetched image of `preview` for the timeline (design, "Images in
+    /// the timeline"), an item's own image or a link preview's, which the
+    /// tui adapter decodes off the UI thread.
     ShowPreview {
-        item: ItemRef,
+        preview: PreviewRef,
         bytes: MediaBytes,
     },
-    /// The preview of `item` could not be fetched: the item shows its text
-    /// line alone until the shown timeline changes.
-    PreviewFailed(ItemRef),
+    /// The image of `preview`, an item's own or a link preview's, could not
+    /// be fetched: the timeline leaves it out until the shown timeline
+    /// changes.
+    PreviewFailed(PreviewRef),
     /// Run `files.opener` with the path of a downloaded file appended.
     OpenPath(String),
     /// Run `files.opener` with the URL appended.

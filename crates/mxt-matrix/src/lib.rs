@@ -14,6 +14,7 @@ mod client;
 mod error;
 mod html;
 mod join;
+mod link_previews;
 mod matrix_to;
 mod media;
 mod recovery;
@@ -25,7 +26,7 @@ mod sync;
 mod test_dir;
 mod timeline;
 
-pub use adapter::Matrix;
+pub use adapter::{Matrix, Options};
 pub use client::{Homeserver, StoreDirs, build_client};
 pub use error::Error;
 pub use matrix_sdk::Client;

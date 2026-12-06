@@ -369,14 +369,18 @@ impl App {
             Msg::Downloaded { path } => self.downloaded(path, &mut effects),
             Msg::ImageFetched { item, bytes } => self.image_fetched(item, bytes, &mut effects),
             Msg::ImageUnavailable { item, reason } => self.image_unavailable(&item, &reason),
-            Msg::PreviewsWanted { timeline, items } => {
-                self.previews_wanted(&timeline, items, &mut effects);
+            Msg::PreviewsWanted { timeline, previews } => {
+                self.previews_wanted(&timeline, previews, &mut effects);
             }
-            Msg::PreviewFetched { room, item, bytes } => {
-                self.preview_answered(&room, item, Some(bytes), &mut effects);
+            Msg::PreviewFetched {
+                room,
+                preview,
+                bytes,
+            } => {
+                self.preview_answered(&room, preview, Some(bytes), &mut effects);
             }
-            Msg::PreviewFailed { room, item } => {
-                self.preview_answered(&room, item, None, &mut effects);
+            Msg::PreviewFailed { room, preview } => {
+                self.preview_answered(&room, preview, None, &mut effects);
             }
             Msg::Recovered => self.recovered(),
             Msg::ConfigWarnings { warnings } => self.config_warnings(warnings),

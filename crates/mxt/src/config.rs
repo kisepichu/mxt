@@ -45,6 +45,10 @@ pub struct Config {
     /// `ui.timeline.image_rows` for `mxt-tui`: previews are on unless
     /// `ui.timeline.images = "off"`, which gives `None`.
     pub timeline_images: Option<ImageRows>,
+    /// `ui.timeline.link_previews` for `mxt-matrix`: whether timeline items
+    /// carry the link previews of their messages (design, "Link previews"
+    /// in "Matrix adapter"); on unless it is `"off"`.
+    pub link_previews: bool,
     /// Absolute.
     pub download_dir: PathBuf,
     pub opener: Vec<String>,
@@ -240,6 +244,16 @@ pub fn parse(text: &str, path: &Path, home: &Path) -> Result<Config, ConfigError
     )
     .unwrap_or(true)
     .then_some(image_rows);
+    // On when it is not set and, after `choice`'s warning, when its value is
+    // unknown (design, "Configuration").
+    let link_previews = choice(
+        &source,
+        "ui.timeline.link_previews",
+        ui.timeline.link_previews,
+        dto::LINK_PREVIEWS,
+        &mut warnings,
+    )
+    .unwrap_or(true);
 
     let download_dir = match files.download_dir {
         Some(dir) => {
@@ -281,6 +295,7 @@ pub fn parse(text: &str, path: &Path, home: &Path) -> Result<Config, ConfigError
         time_format,
         room_list_layout,
         timeline_images,
+        link_previews,
         download_dir,
         opener,
         warnings,
@@ -845,7 +860,7 @@ impl Node {
                 "leader" | "timeoutlen" | "time_format" | "image_preview" | "read_receipts",
             )
             | (Node::RoomList, "visible" | "sort" | "width" | "network")
-            | (Node::Timeline, "images" | "image_rows")
+            | (Node::Timeline, "images" | "image_rows" | "link_previews")
             | (Node::Files, "download_dir" | "opener") => Some(Node::Setting),
             (Node::Keymap(prefix), key) => TableId::ALL.iter().find_map(|id| {
                 let name = id.config_name();

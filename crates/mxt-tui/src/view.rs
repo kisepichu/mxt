@@ -995,6 +995,7 @@ pub(crate) mod tests {
             edited: false,
             send_state: None,
             thread_summary: None,
+            link_previews: Vec::new(),
         })
     }
 

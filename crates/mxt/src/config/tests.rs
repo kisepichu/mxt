@@ -80,6 +80,7 @@ fn minimal_file_uses_defaults() {
         }
     );
     assert_eq!(c.timeline_images, ImageRows::new(16));
+    assert!(c.link_previews);
     assert_eq!(c.download_dir, PathBuf::from("/home/alice/Downloads"));
     assert!(!c.opener.is_empty());
     assert_eq!(
@@ -101,7 +102,7 @@ timeoutlen = 1000
 room_list = { visible = true, sort = "recent", width = 30, network = "inline" }
 time_format = "%H:%M"
 image_preview = "auto"
-timeline = { images = "on", image_rows = 16 }
+timeline = { images = "on", image_rows = 16, link_previews = "on" }
 read_receipts = "public"
 
 [files]
@@ -290,6 +291,30 @@ fn an_unknown_timeline_images_value_is_ignored_and_previews_stay_on() {
             4,
             10,
             "ui.timeline.images: unknown value \"yes\"; expected one of \"off\", \"on\" (ignored)"
+        )])
+    );
+}
+
+#[test]
+fn link_previews_are_on_unless_they_are_off() {
+    let on = |text: &str| ok(&format!("{MINIMAL}{text}")).link_previews;
+    assert!(on(""));
+    assert!(on("[ui.timeline]\nlink_previews = \"on\"\n"));
+    assert!(!on("[ui.timeline]\nlink_previews = \"off\"\n"));
+    assert!(!on("[ui]\ntimeline = { link_previews = \"off\" }\n"));
+}
+
+#[test]
+fn an_unknown_link_previews_value_is_ignored_and_they_stay_on() {
+    let text = format!("{MINIMAL}[ui.timeline]\nlink_previews = \"yes\"\n");
+    let (c, warnings) = warned(&text);
+    assert!(c.link_previews);
+    assert_eq!(
+        warnings,
+        expected(&[(
+            4,
+            17,
+            "ui.timeline.link_previews: unknown value \"yes\"; expected one of \"on\", \"off\" (ignored)"
         )])
     );
 }
@@ -1200,7 +1225,7 @@ timeoutlen = 300
 room_list = { visible = false, sort = "mentions, read", width = 40, network = "below" }
 time_format = "%Y-%m-%d %H:%M"
 image_preview = "kitty"
-timeline = { images = "on", image_rows = 12 }
+timeline = { images = "on", image_rows = 12, link_previews = "off" }
 read_receipts = "private"
 
 [files]
@@ -1246,6 +1271,7 @@ opener = ["wslview"]
         ImagePreview::Forced(ImageProtocol::Kitty)
     );
     assert_eq!(c.timeline_images, ImageRows::new(12));
+    assert!(!c.link_previews);
     assert_eq!(c.settings.read_receipts, ReceiptKind::Private);
     assert_eq!(c.download_dir, PathBuf::from("/tmp/dl"));
     assert_eq!(c.opener, vec!["wslview".to_owned()]);
