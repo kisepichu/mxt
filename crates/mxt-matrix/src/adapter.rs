@@ -374,6 +374,10 @@ async fn run_effects(
                     let dms = dms.clone();
                     running.spawn(join::create_dm(client.clone(), dms, user, to_core.clone()));
                 }
+                Some(MatrixEffect::FindRoom { target }) => {
+                    let dms = dms.clone();
+                    running.spawn(join::find_room(client.clone(), dms, target, to_core.clone()));
+                }
                 None => break,
             },
             Some(finished) = running.join_next(), if !running.is_empty() => pass_on(finished),

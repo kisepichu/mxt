@@ -1,15 +1,17 @@
 //! `:join` (design, "Joining rooms and direct messages"): joining a room by
-//! its alias, its ID or a matrix.to link, which also accepts its invite, and
-//! finding the direct message with a user, or creating one after the user's
-//! `y`.
+//! its alias, its ID, a matrix.to link or a `matrix:` URI, which also
+//! accepts its invite, and finding the direct message with a user, or
+//! creating one after the user's `y`; and finding, without joining or
+//! creating anything, the room or the direct message a link that `gx`
+//! opens names (`find_room`).
 
 use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
 use matrix_sdk::{
     Client, Room, RoomState,
     ruma::{
-        MatrixToUri, OwnedRoomId, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId,
-        RoomOrAliasId, UserId,
+        MatrixToUri, MatrixUri, OwnedRoomId, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId,
+        RoomId, RoomOrAliasId, UserId,
         api::{client::state::get_state_event_for_key, error::ErrorKind},
         events::{
             StateEventType,
@@ -55,7 +57,9 @@ pub(crate) async fn join(
     let answer = match parse(&target) {
         None => Err(Failure::Join(Error::NotAJoinTarget)),
         Some(Target::Room { id, via }) => join_room(&client, &target, &id, via).await,
-        Some(Target::User(user)) => direct_message(&client, &dms, &target, &user, false).await,
+        Some(Target::User(user)) => {
+            direct_message(&client, &dms, &target, &user, Lookup::Join).await
+        }
     };
     answered(&to_core, answer);
 }
@@ -71,8 +75,29 @@ pub(crate) async fn create_dm(
 ) {
     let target = user.to_string();
     let answer = match UserId::parse(user.as_str()) {
-        Ok(user) => direct_message(&client, &dms, &target, &user, true).await,
+        Ok(user) => direct_message(&client, &dms, &target, &user, Lookup::Create).await,
         Err(_) => Err(Failure::DirectMessage(Error::NotAJoinTarget)),
+    };
+    answered(&to_core, answer);
+}
+
+/// `MatrixEffect::FindRoom` (design, "Links that `gx` opens"): the room
+/// `target` names, answered `Msg::Joined` with `Already` when the user is
+/// in it and `Msg::NotJoined` otherwise, or the direct message with the
+/// user it names, as `Join` finds it but without accepting an invite;
+/// nothing is joined or created.
+pub(crate) async fn find_room(
+    client: Client,
+    dms: DirectMessages,
+    target: String,
+    to_core: UnboundedSender<Msg>,
+) {
+    let answer = match parse(&target) {
+        None => Err(Failure::Link(Error::NotAJoinTarget)),
+        Some(Target::Room { id, .. }) => find(&client, &target, &id).await,
+        Some(Target::User(user)) => {
+            direct_message(&client, &dms, &target, &user, Lookup::Find).await
+        }
     };
     answered(&to_core, answer);
 }
@@ -87,28 +112,18 @@ enum Target {
     User(OwnedUserId),
 }
 
-/// A matrix.to link (to an event: its room), a user ID, or a room ID or
-/// alias, as ruma reads them. A link that would make ruma panic
-/// (`matrix_to::is_safe`) is none of them.
+/// A matrix.to link or a `matrix:` URI (to an event: its room), a user ID,
+/// or a room ID or alias, as ruma reads them.
 fn parse(target: &str) -> Option<Target> {
-    if matrix_to::is_safe(target)
-        && let Ok(link) = MatrixToUri::parse(target)
-    {
-        let via = link.via().to_vec();
-        return match link.id() {
-            MatrixId::Room(id) => Some(Target::Room {
-                id: id.clone().into(),
-                via,
-            }),
+    if let Some((id, via)) = link(target) {
+        return match id {
+            MatrixId::Room(id) => Some(Target::Room { id: id.into(), via }),
             MatrixId::RoomAlias(alias) => Some(Target::Room {
-                id: alias.clone().into(),
+                id: alias.into(),
                 via,
             }),
-            MatrixId::Event(id, _) => Some(Target::Room {
-                id: id.clone(),
-                via,
-            }),
-            MatrixId::User(user) => Some(Target::User(user.clone())),
+            MatrixId::Event(id, _) => Some(Target::Room { id, via }),
+            MatrixId::User(user) => Some(Target::User(user)),
             _ => None,
         };
     }
@@ -122,12 +137,32 @@ fn parse(target: &str) -> Option<Target> {
     })
 }
 
-/// Why a `:join` or a `y` failed.
+/// What a matrix.to link (`MatrixToUri::parse`), else a `matrix:` URI
+/// (`MatrixUri::parse`), names, with its `via` servers. A link that would
+/// make ruma panic (`matrix_to::is_safe`) is neither.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`MatrixToUri::parse` runs behind `matrix_to::is_safe`"
+)]
+fn link(target: &str) -> Option<(MatrixId, Vec<OwnedServerName>)> {
+    if !matrix_to::is_safe(target) {
+        return None;
+    }
+    if let Ok(link) = MatrixToUri::parse(target) {
+        return Some((link.id().clone(), link.via().to_vec()));
+    }
+    let uri = MatrixUri::parse(target).ok()?;
+    Some((uri.id().clone(), uri.via().to_vec()))
+}
+
+/// Why a `:join`, a `y` or the lookup of a link failed.
 enum Failure {
     /// mxt does not list spaces; `joined` when the join just entered one.
     Space { joined: bool },
     /// Joining a room target.
     Join(Error),
+    /// Finding the room of a link's room target.
+    Link(Error),
     /// Finding or creating a direct message.
     DirectMessage(Error),
 }
@@ -141,6 +176,7 @@ fn answered(to_core: &UnboundedSender<Msg>, answer: Result<Msg, Failure>) {
             return;
         }
         Err(Failure::Join(error)) => return report(to_core, "Joining failed", &error),
+        Err(Failure::Link(error)) => return report(to_core, "Opening the link failed", &error),
         Err(Failure::DirectMessage(error)) => {
             return report(to_core, "Opening the direct message failed", &error);
         }
@@ -172,10 +208,7 @@ async fn join_room(
     via: Vec<OwnedServerName>,
 ) -> Result<Msg, Failure> {
     if let Some(room) = joined_room(client, id) {
-        if room.is_space() {
-            return Err(Failure::Space { joined: false });
-        }
-        return Ok(joined(target, &room, JoinedHow::Already));
+        return already(target, &room);
     }
     let via = if via.is_empty() {
         fallback_via(client, id)
@@ -198,6 +231,55 @@ async fn join_room(
         return Err(Failure::Space { joined: true });
     }
     Ok(joined(target, &room, JoinedHow::Joined))
+}
+
+/// A joined room, or the space error for a space, as `join_room` reads it
+/// from the store; otherwise an alias is resolved through the room
+/// directory (one request), whose room is answered the same when the user
+/// is in it. A room the user is not in is `Msg::NotJoined`, with its room
+/// ID as the invite when the user has a pending invite to it.
+async fn find(client: &Client, target: &str, id: &RoomOrAliasId) -> Result<Msg, Failure> {
+    if let Some(room) = joined_room(client, id) {
+        return already(target, &room);
+    }
+    let room_id = match <&RoomId>::try_from(id) {
+        Ok(room_id) => room_id.to_owned(),
+        Err(alias) => {
+            let resolved = client.resolve_room_alias(alias).await.map_err(|error| {
+                let error = without_url(error.into());
+                Failure::Link(
+                    if error.client_api_error_kind() == Some(&ErrorKind::NotFound) {
+                        Error::UnknownAlias
+                    } else {
+                        error.into()
+                    },
+                )
+            })?;
+            let joined = client
+                .get_room(&resolved.room_id)
+                .filter(|room| room.state() == RoomState::Joined);
+            if let Some(room) = joined {
+                return already(target, &room);
+            }
+            resolved.room_id
+        }
+    };
+    let invite = client
+        .get_room(&room_id)
+        .filter(|room| room.state() == RoomState::Invited)
+        .map(|room| ids::RoomId::new(room.room_id().as_str()));
+    Ok(Msg::NotJoined {
+        target: target.to_owned(),
+        invite,
+    })
+}
+
+/// A room the user is in: `Already`, or the space error.
+fn already(target: &str, room: &Room) -> Result<Msg, Failure> {
+    if room.is_space() {
+        return Err(Failure::Space { joined: false });
+    }
+    Ok(joined(target, room, JoinedHow::Already))
 }
 
 fn joined_room(client: &Client, id: &RoomOrAliasId) -> Option<Room> {
@@ -275,16 +357,29 @@ struct Found {
     step: u8,
 }
 
+/// What a direct message lookup may do besides finding a joined room.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    /// `Join`: accepts a pending direct invite.
+    Join,
+    /// `FindRoom`: answers a pending direct invite with `Msg::NotJoined`.
+    Find,
+    /// `CreateDm`: accepts a pending direct invite, or creates a direct
+    /// message when none is found.
+    Create,
+}
+
 /// Opens the direct message with `user`: the lookup's room, answered
-/// `Already`, or a pending direct invite, accepted and answered `Joined`.
-/// Without one, `Msg::NoDirectMessage`, or with `create` a new encrypted
-/// direct message, answered `Created`.
+/// `Already`, or a pending direct invite, accepted and answered `Joined`,
+/// or with `Lookup::Find` answered `Msg::NotJoined`. Without one,
+/// `Msg::NoDirectMessage`, or with `Lookup::Create` a new encrypted direct
+/// message, answered `Created`.
 async fn direct_message(
     client: &Client,
     dms: &DirectMessages,
     target: &str,
     user: &UserId,
-    create: bool,
+    kind: Lookup,
 ) -> Result<Msg, Failure> {
     if client.user_id() == Some(user) {
         return Err(Failure::DirectMessage(Error::OwnUserId));
@@ -298,6 +393,12 @@ async fn direct_message(
         Some(Found { room, step }) => {
             info!("direct message lookup: step {step} found a room");
             if room.state() == RoomState::Invited {
+                if kind == Lookup::Find {
+                    return Ok(Msg::NotJoined {
+                        target: target.to_owned(),
+                        invite: Some(ids::RoomId::new(room.room_id().as_str())),
+                    });
+                }
                 room.join().await.map_err(failed)?;
                 return Ok(joined(target, &room, JoinedHow::Joined));
             }
@@ -305,7 +406,7 @@ async fn direct_message(
         }
         None => {
             info!("direct message lookup: no step found a room");
-            if !create {
+            if kind != Lookup::Create {
                 return Ok(Msg::NoDirectMessage {
                     target: target.to_owned(),
                     user: ids::UserId::new(user.as_str()),

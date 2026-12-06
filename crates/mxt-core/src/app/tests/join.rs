@@ -65,6 +65,9 @@ fn each_target_form_goes_to_the_adapter_as_typed() {
         BOB,
         "https://matrix.to/#/%23mxt%3Aexample.org?via=example.org",
         "https://matrix.to/#/!a:example.org/$event",
+        "matrix:r/mxt:example.org",
+        // The scheme in any case.
+        "MATRIX:roomid/a:example.org/e/event?via=example.org",
     ] {
         let mut app = app();
         assert_eq!(
@@ -102,6 +105,10 @@ fn a_name_no_invite_matches_is_an_error() {
         error(&app),
         Some("No pending invite matches \"Alice Smith\"")
     );
+    // A `matrix:` URI needs more than its scheme.
+    let mut app = super::app();
+    assert_eq!(keys(&mut app, ":join matrix:<CR>"), vec![]);
+    assert_eq!(error(&app), Some("No pending invite matches \"matrix:\""));
 }
 
 #[test]

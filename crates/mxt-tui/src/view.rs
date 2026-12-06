@@ -951,6 +951,7 @@ pub(crate) mod tests {
             mode: NotificationMode::Default,
             latest_activity: Some(Timestamp::from_millis(at)),
             last_read: None,
+            bridged: Vec::new(),
         })
     }
 
@@ -1561,6 +1562,7 @@ pub(crate) mod tests {
             mode,
             latest_activity: None,
             last_read: None,
+            bridged: Vec::new(),
         }
     }
 
@@ -1944,6 +1946,7 @@ pub(crate) mod tests {
             mode: NotificationMode::Default,
             latest_activity: Some(Timestamp::from_millis(5_000)),
             last_read: None,
+            bridged: Vec::new(),
         }));
         let summary_row = |screen: &Screen| {
             let rows = screen_rows(screen);

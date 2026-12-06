@@ -224,11 +224,12 @@ impl Core {
     }
 
     /// The next answer of a send, of a pagination, of a recovery, of a
-    /// `:join`, of `LocateEvent` or of `FetchPreview`, or report of a
-    /// failure (`SendQueued`, `SendFailed`, `PaginationDone`,
+    /// `:join` or a `FindRoom`, of `LocateEvent` or of `FetchPreview`, or
+    /// report of a failure (`SendQueued`, `SendFailed`, `PaginationDone`,
     /// `PaginationFailed`, `Recovered`, `Joined`, `NoDirectMessage`,
-    /// `EventLocated`, `LocateFailed`, `PreviewFetched`, `PreviewFailed`,
-    /// `RoomModeChanged`, `EffectFailed`); other messages are skipped.
+    /// `NotJoined`, `EventLocated`, `LocateFailed`, `PreviewFetched`,
+    /// `PreviewFailed`, `RoomModeChanged`, `EffectFailed`); other messages
+    /// are skipped.
     async fn report(&mut self) -> Msg {
         loop {
             if let Some(report) = self.reports.pop_front() {
@@ -254,6 +255,7 @@ impl Core {
                 | Msg::Recovered
                 | Msg::Joined { .. }
                 | Msg::NoDirectMessage { .. }
+                | Msg::NotJoined { .. }
                 | Msg::EventLocated { .. }
                 | Msg::LocateFailed { .. }
                 | Msg::PreviewFetched { .. }

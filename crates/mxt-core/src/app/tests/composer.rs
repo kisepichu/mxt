@@ -470,6 +470,7 @@ fn message_edit_loads_the_plain_body_of_an_own_text_message_with_its_mentions() 
             Inline::Mention {
                 text: "@Alice".into(),
                 target: MentionTarget::User(alice.clone()),
+                url: format!("https://matrix.to/#/{ALICE}"),
                 spoiler: false,
             },
             Inline::Text {
@@ -670,6 +671,7 @@ fn editing() -> App {
             Inline::Mention {
                 text: "@Alice".into(),
                 target: MentionTarget::User(UserId::new(ALICE)),
+                url: format!("https://matrix.to/#/{ALICE}"),
                 spoiler: false,
             },
             Inline::Text {

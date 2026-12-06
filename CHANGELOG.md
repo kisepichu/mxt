@@ -8,6 +8,12 @@ marked **Breaking:**.
 
 ## [Unreleased]
 
+### Added
+
+- `:join` also takes `matrix:` URIs (`matrix:r/mxt:example.org`,
+  `matrix:roomid/…`, `matrix:u/alice:example.org`), with their `via`
+  servers, as it takes matrix.to links.
+
 ### Changed
 
 - `gd` on a reply to a message in a thread finds that thread even when mxt

@@ -50,10 +50,11 @@ impl Inherited {
     }
 }
 
-/// The target of an `<a>`.
+/// The target of an `<a>`: a URL, or a user or a room as a mention, which
+/// keeps the `href` as written (`url`, `via` included) for `message.open`.
 enum Link {
     Url(String),
-    Mention(MentionTarget),
+    Mention { target: MentionTarget, url: String },
 }
 
 /// Blocks in the making: the finished ones and the paragraph being filled.
@@ -179,7 +180,7 @@ impl Blocks {
                 let href = anchor.href.as_ref().zip(attribute(element, "href"));
                 let link = href.map(|(href, raw)| {
                     Rc::new(match mention(href) {
-                        Some(target) => Link::Mention(target),
+                        Some(target) => Link::Mention { target, url: raw },
                         None => Link::Url(raw),
                     })
                 });
@@ -363,9 +364,10 @@ impl Line {
                 url: url.clone(),
                 style,
             },
-            Some(Link::Mention(target)) => Inline::Mention {
+            Some(Link::Mention { target, url }) => Inline::Mention {
                 text,
                 target: target.clone(),
+                url: url.clone(),
                 spoiler: style.spoiler,
             },
         });
@@ -431,8 +433,9 @@ fn push_run(runs: &mut Vec<CodeRun>, text: &str, spoiler: bool) {
     }
 }
 
-/// The user or room a `matrix.to` or `matrix:` link points to; event links
-/// are plain links.
+/// The user or room a `matrix.to` or `matrix:` link points to, for a
+/// mention, which keeps the link (see `Link::Mention`); event links are
+/// plain links.
 fn mention(href: &AnchorUri) -> Option<MentionTarget> {
     let id = match href {
         AnchorUri::Matrix(uri) => uri.id(),
@@ -449,7 +452,12 @@ fn mention(href: &AnchorUri) -> Option<MentionTarget> {
 
 /// `element.to_matrix()` without an `href` that would make ruma panic
 /// (`matrix_to::is_safe`), so such an `<a>` renders as its text. Every
-/// element is read through this, never through `ElementData::to_matrix`.
+/// element is read through this, never through `ElementData::to_matrix`,
+/// which `clippy.toml` refuses everywhere else.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one reader of elements, behind `matrix_to::is_safe`"
+)]
 fn to_matrix(element: &ElementData) -> MatrixElementData {
     let is_unsafe_href =
         |attr: &Attribute| &*attr.name.local == "href" && !matrix_to::is_safe(&attr.value);
@@ -515,10 +523,12 @@ mod tests {
     fn plain(s: &str) -> Block {
         paragraph(vec![text(s)])
     }
-    fn mention(text: &str, target: MentionTarget) -> Inline {
+    /// A mention from an `<a>` whose `href` is `url`.
+    fn mention(text: &str, target: MentionTarget, url: &str) -> Inline {
         Inline::Mention {
             text: text.into(),
             target,
+            url: url.into(),
             spoiler: false,
         }
     }
@@ -631,6 +641,7 @@ mod tests {
         let pill = |spoiler| Inline::Mention {
             text: "Alice".into(),
             target: user("@alice:example.org"),
+            url: "https://matrix.to/#/@alice:example.org".into(),
             spoiler,
         };
         assert_eq!(
@@ -796,17 +807,56 @@ mod tests {
                  <a href=\"https://matrix.to/#/@bob:example.org\"> Bob</a>"
             ),
             vec![paragraph(vec![
-                mention("Alice Smith", user("@alice:example.org")),
+                mention(
+                    "Alice Smith",
+                    user("@alice:example.org"),
+                    "https://matrix.to/#/@alice:example.org"
+                ),
                 text(" in "),
                 mention(
                     "#room:example.org",
-                    MentionTarget::Room("#room:example.org".into())
+                    MentionTarget::Room("#room:example.org".into()),
+                    "https://matrix.to/#/#room:example.org"
                 ),
                 text(" and "),
-                mention("a room", MentionTarget::Room("!abc:example.org".into())),
+                mention(
+                    "a room",
+                    MentionTarget::Room("!abc:example.org".into()),
+                    "https://matrix.to/#/%21abc%3Aexample.org"
+                ),
                 // A space at the start of an `<a>` is not part of its text.
                 text(", cc "),
-                mention("Bob", user("@bob:example.org")),
+                mention(
+                    "Bob",
+                    user("@bob:example.org"),
+                    "https://matrix.to/#/@bob:example.org"
+                ),
+            ])]
+        );
+    }
+
+    /// A mention keeps its `href` as written, `via` included, for `gx`
+    /// (design, "HTML bodies"); a link to an event stays a link.
+    #[test]
+    fn a_mention_keeps_its_href_as_written() {
+        let room = "https://matrix.to/#/#mxt:example.org?via=other.org";
+        let event = "https://matrix.to/#/#mxt:example.org/$event:example.org?via=other.org";
+        assert_eq!(
+            blocks(&format!(
+                "<a href=\"{room}\">#mxt</a> \
+                 <a href=\"matrix:u/alice:example.org\">Alice</a> \
+                 <a href=\"{event}\">this</a>"
+            )),
+            vec![paragraph(vec![
+                mention("#mxt", MentionTarget::Room("#mxt:example.org".into()), room),
+                text(" "),
+                mention(
+                    "Alice",
+                    user("@alice:example.org"),
+                    "matrix:u/alice:example.org"
+                ),
+                text(" "),
+                link("this", event, Style::default()),
             ])]
         );
     }
@@ -844,11 +894,23 @@ mod tests {
                  <a href=\"{event}\">this message</a>"
             )),
             vec![paragraph(vec![
-                mention("Alice", user("@alice:example.org")),
+                mention(
+                    "Alice",
+                    user("@alice:example.org"),
+                    "matrix:u/alice:example.org?action=chat"
+                ),
                 text(" in "),
-                mention("a room", MentionTarget::Room("#room:example.org".into())),
+                mention(
+                    "a room",
+                    MentionTarget::Room("#room:example.org".into()),
+                    "matrix:r/room:example.org"
+                ),
                 text(" and "),
-                mention("another", MentionTarget::Room("!abc:example.org".into())),
+                mention(
+                    "another",
+                    MentionTarget::Room("!abc:example.org".into()),
+                    "matrix:roomid/abc:example.org?via=example.org"
+                ),
                 text(": "),
                 link("this message", event, Style::default()),
             ])]
@@ -867,7 +929,7 @@ mod tests {
             "https://matrix.to/#/$event:example.org///",
             "https://matrix.to/#/////",
         ] {
-            // In a `<pre>`, as a child of it and deeper.
+            // At the top level, as a child of a `<pre>` and deeper in one.
             assert_eq!(
                 blocks(&format!(
                     "<a href=\"{href}\">x</a><pre><a href=\"{href}\">y</a></pre>\
@@ -963,7 +1025,11 @@ mod tests {
             blocks("<p>hello <a href=\"https://matrix.to/#/@discord_1:example.org\">Alice</a></p>"),
             vec![paragraph(vec![
                 text("hello "),
-                mention("Alice", user("@discord_1:example.org")),
+                mention(
+                    "Alice",
+                    user("@discord_1:example.org"),
+                    "https://matrix.to/#/@discord_1:example.org"
+                ),
             ])]
         );
     }

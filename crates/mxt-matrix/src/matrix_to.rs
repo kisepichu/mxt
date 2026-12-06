@@ -20,8 +20,9 @@ const BASE: &str = "https://matrix.to/#/";
 ///
 /// Every call into ruma that reaches `parse_with_sigil` checks its string
 /// here first: `MatrixToUri::parse`, and `ElementData::to_matrix` for an
-/// `<a href>` (ruma-html 0.9.0 `AnchorUri::parse`). `matrix:` URIs need no
-/// check: `MatrixUri::parse` puts a sigil before each side.
+/// `<a href>` (ruma-html 0.9.0 `AnchorUri::parse`); `clippy.toml` refuses
+/// both except where an `expect` says that the check comes first. `matrix:`
+/// URIs need no check: `MatrixUri::parse` puts a sigil before each side.
 pub(crate) fn is_safe(uri: &str) -> bool {
     let Some(rest) = uri.strip_prefix(BASE) else {
         return true;
@@ -33,4 +34,63 @@ pub(crate) fn is_safe(uri: &str) -> bool {
     !ids.split_once('/').is_some_and(|(first, second)| {
         !second.contains('/') && (first.is_empty() || second.is_empty())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{MatrixToUri, matrix_uri::MatrixId, owned_room_id, owned_user_id};
+
+    use super::*;
+
+    #[test]
+    fn only_an_empty_side_is_unsafe() {
+        for (uri, safe) in [
+            // ruma reads these, extra slashes and all.
+            ("https://matrix.to/#/@alice:example.org//", true),
+            ("https://matrix.to/#/!room:example.org//", true),
+            (
+                "https://matrix.to/#//!room:example.org/$event:example.org/",
+                true,
+            ),
+            // ruma refuses these without panicking: an unknown identifier,
+            // none, or more than one `/` between identifiers.
+            ("https://matrix.to/#/x//", true),
+            ("https://matrix.to/#///", true),
+            ("https://matrix.to/#////", true),
+            // Not matrix.to links.
+            ("https://example.org/#///x", true),
+            ("matrix:roomid//e//", true),
+            // ruma would panic on these.
+            ("https://matrix.to/#///x", false),
+            ("https://matrix.to/#/////", false),
+            (
+                "https://matrix.to/#/!room:example.org//?via=example.org",
+                false,
+            ),
+            ("https://matrix.to/#/!room:example.org///", false),
+            ("https://matrix.to/#/$event:example.org///", false),
+        ] {
+            assert_eq!(is_safe(uri), safe, "{uri}");
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "each link passes `is_safe` first"
+    )]
+    fn ruma_reads_the_safe_links_with_extra_slashes() {
+        let id = |uri: &str| {
+            assert!(is_safe(uri), "{uri}");
+            MatrixToUri::parse(uri).unwrap().id().clone()
+        };
+        assert_eq!(
+            id("https://matrix.to/#/@alice:example.org//"),
+            MatrixId::User(owned_user_id!("@alice:example.org"))
+        );
+        assert_eq!(
+            id("https://matrix.to/#/!room:example.org//"),
+            MatrixId::Room(owned_room_id!("!room:example.org"))
+        );
+    }
 }

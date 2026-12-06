@@ -103,6 +103,11 @@ pub struct RoomSummary {
     /// optimistic clearing raises it ahead of the receipt's echo (see
     /// `RoomList::clear_unread`).
     pub last_read: Option<Timestamp>,
+    /// The remote channels the room is bridged to (design, "Domain model"):
+    /// one per bridge state event with a `protocol.id` and a `channel.id`,
+    /// each distinct one once, for `message.open`'s Discord message links;
+    /// empty without a bridge.
+    pub bridged: Vec<BridgedChannel>,
 }
 
 /// A pending invite, for `:join`'s completion (design, "Joining rooms and

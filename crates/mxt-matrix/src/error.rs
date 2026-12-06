@@ -73,7 +73,8 @@ pub enum Error {
     NotAFile,
     /// An upload is larger than the homeserver's `m.upload.size`, in bytes.
     UploadTooLarge { limit: u64 },
-    /// `:join`'s target is none of the forms ruma reads.
+    /// The target of `:join` or of a link `gx` opens is none of the forms
+    /// ruma reads.
     NotAJoinTarget,
     /// `:join` of the user's own user ID.
     OwnUserId,
@@ -281,7 +282,7 @@ impl fmt::Display for Error {
                 }
             }
             Error::NotAJoinTarget => {
-                f.write_str("not a room alias, room ID, user ID or matrix.to link")
+                f.write_str("not a room alias, room ID, user ID or Matrix link")
             }
             Error::OwnUserId => f.write_str("that is your own user ID"),
             Error::UnknownAlias => f.write_str("no room has this alias"),

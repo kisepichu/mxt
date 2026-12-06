@@ -218,11 +218,11 @@ pub enum MatrixEffect {
     /// `Msg::EffectFailed` for a wrong key or an account without secret
     /// storage.
     Recover(RecoveryKey),
-    /// `:join`: join the room `target` names (an alias, a room ID or a
-    /// matrix.to link to one), which accepts its invite, or find the direct
-    /// message with the user it names; answered with `Msg::Joined`, with
-    /// `Msg::NoDirectMessage` when no direct message is found, or with
-    /// `Msg::EffectFailed`.
+    /// `:join`: join the room `target` names (an alias, a room ID, or a
+    /// matrix.to link or a `matrix:` URI to one), which accepts its invite,
+    /// or find the direct message with the user it names; answered with
+    /// `Msg::Joined`, with `Msg::NoDirectMessage` when no direct message is
+    /// found, or with `Msg::EffectFailed`.
     Join {
         target: String,
     },
@@ -231,6 +231,16 @@ pub enum MatrixEffect {
     /// as the target, or with `Msg::EffectFailed`.
     CreateDm {
         user: UserId,
+    },
+    /// The room a link names (`target`, the link as written), or the direct
+    /// message with the user it names, found without joining or creating
+    /// anything (design, "Links that `gx` opens" in "Joining rooms and
+    /// direct messages"); answered with `Msg::Joined` with `how` `Already`,
+    /// with `Msg::NotJoined` for a room the user is not in or a pending
+    /// direct invite, with `Msg::NoDirectMessage`, or with
+    /// `Msg::EffectFailed`.
+    FindRoom {
+        target: String,
     },
 }
 
