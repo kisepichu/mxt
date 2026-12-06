@@ -378,6 +378,11 @@ async fn run_effects(
                     let dms = dms.clone();
                     running.spawn(join::find_room(client.clone(), dms, target, to_core.clone()));
                 }
+                Some(MatrixEffect::Leave { room }) => {
+                    let client = client.clone();
+                    let left = async move { leave(&client, &room).await };
+                    running.spawn(reported(&to_core, "Leaving the room failed", left));
+                }
                 None => break,
             },
             Some(finished) = running.join_next(), if !running.is_empty() => pass_on(finished),
@@ -781,6 +786,20 @@ async fn send_thread_receipt(
     room.send_single_receipt(kind, thread, event_id(event)?)
         .await
         .map_err(|error| without_url(error).into())
+}
+
+/// `MatrixEffect::Leave` (design, "Leaving a room"): `Room::leave` sends
+/// the leave for the room and for each predecessor the user is in, takes
+/// an `M_FORBIDDEN` answer as left, and marks the room left in the store
+/// (matrix-sdk 0.19.1 `room/mod.rs:463-514`; matrix-sdk-base
+/// `client.rs:569-592`), whose room info update makes the room list task
+/// send `Msg::RoomRemoved`. A failure of the room's own request is the
+/// error; a predecessor's the SDK only logs.
+async fn leave(client: &Client, room: &RoomId) -> Result<(), Error> {
+    sdk_room(client, room)?
+        .leave()
+        .await
+        .map_err(|error| Error::from(without_url(error)))
 }
 
 /// `MatrixEffect::LocateEvent` (design, "Going to the replied-to message"):

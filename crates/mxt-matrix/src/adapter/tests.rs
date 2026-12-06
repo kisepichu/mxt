@@ -1,4 +1,4 @@
-//! The send queue paths, `:join`, the timeline previews and the
+//! The send queue paths, `:join`, `:leave`, the timeline previews and the
 //! notification modes against a mock homeserver (matrix-sdk's
 //! `MatrixMockServer` on 127.0.0.1): the effects run as `Matrix::start`
 //! runs them, without the sync loop and the room list, and the tests read
@@ -40,6 +40,7 @@ use super::*;
 use crate::test_dir::TestDir;
 
 mod join;
+mod leave;
 mod modes;
 mod previews;
 mod threads;

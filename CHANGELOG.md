@@ -8,6 +8,15 @@ marked **Breaking:**.
 
 ## [Unreleased]
 
+### Added
+
+- `:leave` (action `room.leave`, no default key) leaves the room under
+  the room list's cursor, or the open room, after `Leave <room>? (y/n)`;
+  the room goes from the room list. In a direct message the other person
+  stays. A bridge may remove a room you leave. A room you left can be
+  joined again with `:join` if it is public, or once you are invited
+  again; a room nobody is left in may not be joinable at all.
+
 ## [0.1.8] - 2026-12-06
 
 ### Added

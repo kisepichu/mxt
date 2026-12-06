@@ -101,7 +101,7 @@ once the pane shows the newest message, as moving down to it does.
 | `COMMAND` | the `:` command line or a `/` search line is open | the `command_line` table, then [line editing](#line-editing) |
 | `PICKER` | a picker is open | the `picker` table, then [line editing](#line-editing) of the query |
 | `VIEW NORMAL`, `VIEW INSERT`, `VIEW VISUAL`, `VIEW SEARCH` | the message view, or `:help`, `:map` or `:messages` in it, is open; the mode of its editor | the `message_view` table in normal and visual mode, then the editor |
-| `CONFIRM` | an action asks first, as `dd` does, `:join` before it creates a direct message, or `gx` before it joins a room that a link names | `y` confirms, any other key cancels |
+| `CONFIRM` | an action asks first, as `dd` does, `:join` before it creates a direct message, `gx` before it joins a room that a link names, or `:leave` before it leaves a room | `y` confirms, any other key cancels |
 | `SECRET` | `:recover` asks for the recovery key; the status line shows `Recovery key:` and a `*` for each character, with the cursor among them | [line editing](#line-editing) and a paste's first line; `<CR>` submits, `<Esc>` cancels; no keymap |
 
 In `NORMAL`, the room list and the timeline have no character cursor: the
@@ -408,6 +408,7 @@ use the commands below:
 | `room.mute`, `room.unmute` | `:mute`, `:unmute` |
 | `room.notify`, with a `mode` or without | `:notify [<mode>]` |
 | `room.join`, with a `target` | `:join <target>` |
+| `room.leave` | `:leave` |
 | `message.react` with an `emoji`, for example `emoji = "thumbsup"` | `:react <emoji>` |
 | `message.view`, the message view on any message, a thread root too (`<CR>` up to mxt 0.1.5) | |
 | `composer.clear`, which empties the composer as one change that `u` undoes and keeps a reply or an edit | |
@@ -482,7 +483,8 @@ In a thread:
 - The timeline's keys work on the thread's messages: moving and counts,
   `/`, `n`, `N`, `<CR>`, `e`, `dd`, `yy`, `+`, `g1` … `g9`, `gx`, `R`, `i`
   and `a`, and older replies load as the cursor nears the top.
-  `room.mark_read`, `:mute`, `:unmute` and `:notify` act on the room.
+  `room.mark_read`, `:mute`, `:unmute`, `:notify` and `:leave` act on the
+  room.
 - `<CR>` shows every message in full, the root too.
 - The composer sends into the thread. Each thread has its own draft, as
   each room has: what you leave in a thread's composer waits there for the
@@ -573,6 +575,7 @@ after `:join`, emoji shortcodes after `:react` (`:react thu` offers
 |---|---|
 | `:open <room>` | Opens the room whose name matches `<room>` best (fuzzy). |
 | `:join <target>` | Joins a room and opens it, or opens a direct message (see [Joining rooms and direct messages](#joining-rooms-and-direct-messages)). |
+| `:leave` | Leaves the room under the cursor in the room list, otherwise the open room, after you answer `y` to `Leave <room>? (y/n)`. The room goes from the room list; if it was open, no room is open. The status line says `Leaving <room>…`, then `Left <room>`, or why it failed. In a direct message the other person stays, and `:join @name:server` no longer finds the room. A bridge may remove a room you leave (mautrix-discord does for a direct message, and for a channel no Matrix user is left in). You can join a room you left again with `:join` if it is public, or once you are invited again, which a private room and most direct messages need; a room that nobody is left in may not be joinable at all. |
 | `:mute` | Mutes the room: the room under the cursor in the room list, otherwise the open room. |
 | `:unmute` | Unmutes it: its own notification setting is removed, so the account's default applies. A room that is not muted is left alone. |
 | `:notify [<mode>]` | `:notify all` makes every message of the room notify you, `:notify mentions` only mentions and keywords: the room under the cursor in the room list, otherwise the open room. `:notify` alone shows the room's setting. The status line says what changed, or that the room already was so; any other mode is an error in the status line, and nothing is sent. |
@@ -585,12 +588,12 @@ after `:join`, emoji shortcodes after `:react` (`:react thu` offers
 | `:noh`, `:nohlsearch` | Hides the search highlight until the next search (see [`room_list` and `timeline`](#room_list-and-timeline)). |
 | `:q` | Quits. |
 
-`:mute`, `:unmute`, `:recover`, `:help`, `:map`, `:messages`, `:noh`,
-`:nohlsearch` and `:q` take no argument, `:open`, `:join` and `:upload`
-without one show their usage, and the arguments of `:react` and `:notify`
-are optional. `:react` acts on the open room's timeline cursor also while
-the room list has focus, whereas `:mute`, `:unmute` and `:notify` there act
-on the room under the room list's cursor.
+`:mute`, `:unmute`, `:leave`, `:recover`, `:help`, `:map`, `:messages`,
+`:noh`, `:nohlsearch` and `:q` take no argument, `:open`, `:join` and
+`:upload` without one show their usage, and the arguments of `:react` and
+`:notify` are optional. `:react` acts on the open room's timeline cursor
+also while the room list has focus, whereas `:mute`, `:unmute`, `:notify`
+and `:leave` there act on the room under the room list's cursor.
 
 `:mute`, `:unmute` and `:notify` change your account's push rules on the
 homeserver, so other clients, such as Beeper or Element on your phone,

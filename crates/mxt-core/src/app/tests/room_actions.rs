@@ -348,6 +348,153 @@ fn mute_without_a_room_reports_it() {
     assert_eq!(status(&app), Some("No room"));
 }
 
+fn leave(room: &str) -> Effect {
+    Effect::Matrix(MatrixEffect::Leave { room: id(room) })
+}
+
+#[test]
+fn leave_asks_about_the_room_under_the_cursor_or_the_open_room() {
+    let mut app = opened(); // !c open
+    keys(&mut app, "<C-w>hj"); // the cursor on !b in the room list
+    assert_eq!(no_timers(keys(&mut app, ":leave<CR>")), vec![]);
+    assert_eq!(
+        app.confirmation().as_deref(),
+        Some("Leave b:example.org? (y/n)")
+    );
+    assert_eq!(app.mode_label(None), "CONFIRM");
+    keys(&mut app, "n");
+
+    // The timeline, the composer and a shown thread ask about the open room.
+    let question = Some("Leave c:example.org? (y/n)");
+    keys(&mut app, "<C-w>l");
+    assert_eq!(no_timers(keys(&mut app, ":leave<CR>")), vec![]);
+    assert_eq!(app.confirmation().as_deref(), question);
+    keys(&mut app, "n<C-w>j");
+    assert_eq!(app.focus(), Focus::Composer);
+    let normal = Some(EditorMode::Normal);
+    assert_eq!(no_timers(keys_in(&mut app, ":leave<CR>", normal)), vec![]);
+    assert_eq!(app.confirmation().as_deref(), question);
+    let mut app = in_the_thread();
+    assert_eq!(no_timers(keys(&mut app, ":leave<CR>")), vec![]);
+    assert_eq!(app.confirmation().as_deref(), question);
+}
+
+#[test]
+fn leave_without_a_room_or_with_an_argument_asks_nothing() {
+    let mut app = app();
+    keys(&mut app, "<C-w>l"); // the timeline, with no room open
+    assert_eq!(no_timers(keys(&mut app, ":leave<CR>")), vec![]);
+    assert_eq!(app.confirmation(), None);
+    assert_eq!(app.status().unwrap().kind, StatusKind::Error);
+    assert_eq!(status(&app), Some("No room"));
+    keys(&mut app, "<C-w>h");
+    assert_eq!(no_timers(keys(&mut app, ":leave now<CR>")), vec![]);
+    assert_eq!(app.confirmation(), None);
+    assert_eq!(status(&app), Some(":leave takes no argument"));
+}
+
+#[test]
+fn any_answer_but_y_leaves_nothing() {
+    for answer in ["n", "<Esc>", "x"] {
+        let mut app = app();
+        keys(&mut app, ":leave<CR>");
+        assert_eq!(no_timers(keys(&mut app, answer)), vec![], "{answer}");
+        assert_eq!(app.confirmation(), None, "{answer}");
+        assert_eq!(app.mode_label(None), "NORMAL", "{answer}");
+        assert_eq!(status(&app), None, "{answer}");
+    }
+}
+
+#[test]
+fn y_leaves_the_open_room_and_its_removal_says_left() {
+    let mut app = app();
+    // Opens !c, !a, !b and !a again: the jump list holds !c, !a and !b.
+    keys(&mut app, "<CR>:open a:ex<CR>:open b:ex<CR>:open a:ex<CR>");
+    assert_eq!(app.open_room(), Some(&id(A)));
+    app.update(Msg::Timeline {
+        timeline: main_of(A),
+        diffs: vec![TimelineDiff::Reset(vec![msg(1)])],
+    });
+    keys(&mut app, ":leave<CR>");
+    assert_eq!(
+        app.confirmation().as_deref(),
+        Some("Leave a:example.org? (y/n)")
+    );
+    assert_eq!(no_timers(keys(&mut app, "y")), vec![leave(A)]);
+    assert_eq!(app.confirmation(), None);
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some("Leaving a:example.org…"));
+    // Nothing changes until the room list removes the room.
+    assert_eq!(app.open_room(), Some(&id(A)));
+
+    assert_eq!(app.update(Msg::RoomRemoved(id(A))), vec![unsubscribe(A)]);
+    assert_eq!(app.status().unwrap().kind, StatusKind::Info);
+    assert_eq!(status(&app), Some("Left a:example.org"));
+    assert_eq!(app.open_room(), None);
+    assert_eq!(app.timeline(), []);
+    assert_eq!(order(&app), [C, B]);
+    // The jump list skips the room's entry.
+    assert_eq!(no_timers(keys(&mut app, "<C-o>")), vec![subscribe(B)]);
+    assert_eq!(
+        no_timers(keys(&mut app, "<C-o>")),
+        vec![unsubscribe(B), subscribe(C)]
+    );
+    assert_eq!(status(&app), Some("Skipped a jump to a room you left"));
+}
+
+#[test]
+fn only_the_room_of_the_latest_y_says_left() {
+    let mut app = app();
+    // !c under the cursor.
+    assert_eq!(no_timers(keys(&mut app, ":leave<CR>y")), vec![leave(C)]);
+    // Another room's removal says nothing.
+    app.update(Msg::RoomRemoved(id(A)));
+    assert_eq!(status(&app), Some("Leaving c:example.org…"));
+    // A `y` for !b replaces the note: !c's removal says nothing.
+    assert_eq!(no_timers(keys(&mut app, "j:leave<CR>y")), vec![leave(B)]);
+    app.update(Msg::RoomRemoved(id(C)));
+    assert_eq!(status(&app), Some("Leaving b:example.org…"));
+    app.update(Msg::RoomRemoved(id(B)));
+    assert_eq!(status(&app), Some("Left b:example.org"));
+    // The note ended with it.
+    app.update(Msg::RoomUpserted(room(B, 20, 0)));
+    keys(&mut app, "j");
+    app.update(Msg::RoomRemoved(id(B)));
+    assert_eq!(status(&app), None);
+}
+
+#[test]
+fn a_failed_leave_is_shown_and_a_later_removal_says_left() {
+    let mut app = app();
+    keys(&mut app, ":leave<CR>y"); // !c
+    let error = "Leaving the room failed: the request failed";
+    app.update(Msg::EffectFailed {
+        error: error.into(),
+    });
+    assert_eq!(app.status().unwrap().kind, StatusKind::Error);
+    assert_eq!(status(&app), Some(error));
+    assert_eq!(order(&app), [C, B, A]);
+    keys(&mut app, "j");
+    app.update(Msg::RoomRemoved(id(C)));
+    assert_eq!(status(&app), Some("Left c:example.org"));
+}
+
+#[test]
+fn y_for_a_room_removed_while_asking_says_no_room() {
+    let mut app = opened(); // !c open
+    keys(&mut app, "<C-w>hj:leave<CR>"); // about !b, which is not open
+    assert_eq!(
+        app.confirmation().as_deref(),
+        Some("Leave b:example.org? (y/n)")
+    );
+    // A kick, or a leave in another client.
+    app.update(Msg::RoomRemoved(id(B)));
+    assert_eq!(no_timers(keys(&mut app, "y")), vec![]);
+    assert_eq!(app.status().unwrap().kind, StatusKind::Error);
+    assert_eq!(status(&app), Some("No room"));
+    assert_eq!(app.open_room(), Some(&id(C)));
+}
+
 #[test]
 fn notify_all_sets_the_room_under_the_cursor_at_once_and_moves_nothing() {
     let mut app = on_b(NotificationMode::MentionsAndKeywords);

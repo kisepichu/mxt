@@ -107,6 +107,10 @@ pub enum Action {
     RoomJoin {
         target: String,
     },
+    /// `:leave`: asks `Leave <room>? (y/n)` about the room `room.mute` acts
+    /// on, and leaves it after `y` (design, the `:leave` paragraph in
+    /// "Commands").
+    RoomLeave,
     /// Sets the room's notifications to the mode, or without one shows them.
     RoomNotify(Option<NotifyMode>),
     MessageReply,
@@ -254,6 +258,7 @@ impl Action {
             "room.mark_read" => Action::RoomMarkRead,
             "room.mute" => Action::RoomMute,
             "room.unmute" => Action::RoomUnmute,
+            "room.leave" => Action::RoomLeave,
             "message.reply" => Action::MessageReply,
             "message.edit" => Action::MessageEdit,
             "message.delete" => Action::MessageDelete,
@@ -329,6 +334,7 @@ impl Action {
             Action::RoomMute => "room.mute",
             Action::RoomUnmute => "room.unmute",
             Action::RoomJoin { .. } => "room.join",
+            Action::RoomLeave => "room.leave",
             Action::RoomNotify(_) => "room.notify",
             Action::MessageReply => "message.reply",
             Action::MessageEdit => "message.edit",
@@ -767,6 +773,7 @@ mod tests {
             "room.mark_read",
             "room.mute",
             "room.unmute",
+            "room.leave",
             "room.notify",
             "message.reply",
             "message.edit",
@@ -964,6 +971,18 @@ mod tests {
                 arg: "filter".into()
             })
         );
+        // `room.leave` takes no argument, as `room.mute`: one ignores the
+        // binding.
+        for action in ["room.mute", "room.leave"] {
+            assert_eq!(
+                Action::from_spec(action, &[s("target", "!room:example.org")]),
+                Err(ActionError::UnknownArgument {
+                    action,
+                    arg: "target".into()
+                })
+            );
+        }
+        assert_eq!(Action::from_spec("room.leave", &[]), Ok(Action::RoomLeave));
         assert_eq!(
             Action::from_spec("room.open", &[("pick".into(), ArgValue::Integer(1))]),
             Err(ActionError::WrongType {

@@ -66,6 +66,12 @@ pub static COMMANDS: &[Command] = &[
         },
     },
     Command {
+        name: "leave",
+        argument: Argument::None,
+        description: "Leave the room under the room list's cursor, or the open room",
+        action: |_| Ok(Action::RoomLeave),
+    },
+    Command {
         name: "mute",
         argument: Argument::None,
         description: "Mute the room under the room list's cursor, or the open room",
@@ -307,6 +313,7 @@ mod tests {
         assert_eq!(parse_command("q"), Ok(Some(Action::AppQuit)));
         assert_eq!(parse_command(" mute "), Ok(Some(Action::RoomMute)));
         assert_eq!(parse_command("unmute"), Ok(Some(Action::RoomUnmute)));
+        assert_eq!(parse_command("leave"), Ok(Some(Action::RoomLeave)));
         assert_eq!(parse_command("recover"), Ok(Some(Action::AccountRecover)));
         // Two spellings of one action, as in vim.
         for name in ["noh", "nohlsearch"] {
@@ -339,6 +346,10 @@ mod tests {
         assert_eq!(
             parse_command("messages x").map_err(|error| error.to_string()),
             Err(":messages takes no argument".to_owned())
+        );
+        assert_eq!(
+            parse_command("leave now").map_err(|error| error.to_string()),
+            Err(":leave takes no argument".to_owned())
         );
     }
 
@@ -446,6 +457,7 @@ mod tests {
             [
                 ":open",
                 ":join",
+                ":leave",
                 ":mute",
                 ":unmute",
                 ":notify",

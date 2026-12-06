@@ -128,6 +128,11 @@ enum Confirm {
         join: String,
         event: Option<EventId>,
     },
+    /// `:leave`: `room` and its name as the room list shows it.
+    Leave {
+        room: RoomId,
+        name: String,
+    },
 }
 
 impl Confirm {
@@ -136,6 +141,7 @@ impl Confirm {
             Confirm::Redact { .. } => "Delete this message? (y/n)".to_owned(),
             Confirm::CreateDm { user } => format!("Create a direct message with {user}? (y/n)"),
             Confirm::JoinRoom { name, .. } => format!("Join {name}? (y/n)"),
+            Confirm::Leave { name, .. } => format!("Leave {name}? (y/n)"),
         }
     }
 }
@@ -253,6 +259,10 @@ pub struct App {
     /// or paste, another room or the room's removal; an answer for another
     /// room or event is ignored.
     event_lookup: Option<EventLookup>,
+    /// The room of the latest `y` to `Leave …?`, whose removal from the
+    /// room list says `Left <room>` (design, the `:leave` paragraph in
+    /// "Commands"); a later `y` replaces it.
+    leaving: Option<RoomId>,
     /// The timeline previews being fetched: the shown timeline's wanted
     /// list, and the fetches in flight, for any room.
     previews: PreviewQueue,
@@ -303,6 +313,7 @@ impl App {
             jumps: JumpList::default(),
             jump_wait: None,
             event_lookup: None,
+            leaving: None,
             previews: PreviewQueue::default(),
             settings,
         }
@@ -730,6 +741,7 @@ impl App {
             }
             Confirm::CreateDm { user } => self.create_dm(user, effects),
             Confirm::JoinRoom { name, join, event } => self.join_link(join, name, event, effects),
+            Confirm::Leave { room, name } => self.leave(room, name, effects),
         }
     }
 
@@ -819,6 +831,7 @@ impl App {
             Action::RoomUnmute => self.set_mute(false, effects),
             Action::RoomNotify(mode) => self.notify(*mode, effects),
             Action::RoomJoin { target } => self.join(target, effects),
+            Action::RoomLeave => self.ask_leave(),
             Action::MessageView => self.view_message(effects),
             Action::MessageEnter => self.enter_message(effects),
             Action::ViewClose => self.close_view(effects),
