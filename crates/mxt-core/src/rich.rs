@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use crate::ids::UserId;
+use crate::link::Link;
 
 /// What [`RichText::to_plain_hiding_spoilers`] shows for spoiler text.
 const SPOILER: &str = "[spoiler]";
@@ -157,36 +158,58 @@ impl RichText {
         mentions
     }
 
-    /// The URLs of link spans and the bare `http://` / `https://` URLs in
-    /// text that is not inline code, in order, each once (`message.open`).
-    /// Messages without HTML have no link spans, so their URLs are only
-    /// bare ones.
+    /// What `message.open` offers, in message order, each once (design,
+    /// "Links" in "Files and images"): the URLs of link spans and the bare
+    /// `http://` / `https://` URLs in text that is not inline code, those
+    /// that are offered (see [`offered`]); only when there are none, the
+    /// offered URLs of room mention spans. User mentions are never offered,
+    /// whatever their URL, so a message whose only target is a user mention
+    /// offers nothing. The filter is here rather than in `message.open`, so
+    /// that a link that is not offered (a `mailto:` anchor) does not hide
+    /// the room mentions. Messages without HTML have no link spans, so
+    /// their URLs are only bare ones.
     pub fn links(&self) -> Vec<&str> {
         let mut links: Vec<&str> = Vec::new();
-        let mut push = |url| {
-            if !links.contains(&url) {
-                links.push(url);
-            }
-        };
+        let mut rooms: Vec<&str> = Vec::new();
         for_each_paragraph(&self.blocks, &mut |inlines| {
             for inline in inlines {
                 match inline {
-                    Inline::Link { url, .. } => push(url.as_str()),
+                    Inline::Link { url, .. } if offered(url) => push_once(&mut links, url),
                     Inline::Text { text, style } if !style.code => {
-                        text.split_whitespace()
-                            .filter_map(bare_url)
-                            .for_each(&mut push);
+                        for url in text.split_whitespace().filter_map(bare_url) {
+                            push_once(&mut links, url);
+                        }
                     }
+                    Inline::Mention {
+                        target: MentionTarget::Room(_),
+                        url,
+                        ..
+                    } if offered(url) => push_once(&mut rooms, url),
                     _ => {}
                 }
             }
         });
-        links
+        if links.is_empty() { rooms } else { links }
     }
 }
 
+/// Adds `url` unless `urls` has it.
+fn push_once<'a>(urls: &mut Vec<&'a str>, url: &'a str) {
+    if !urls.contains(&url) {
+        urls.push(url);
+    }
+}
+
+/// Whether `message.open` offers `url`: an `http://` or `https://` URL, or
+/// a `matrix:` URI that mxt reads as a Matrix link (see [`Link::parse`]).
+/// Other schemes are not offered: a link's target is chosen by its sender,
+/// and they reach other programs.
+fn offered(url: &str) -> bool {
+    is_web_url(url) || matches!(Link::parse(url), Link::Matrix(_))
+}
+
 /// Whether `url` is an `http://` or `https://` URL (the scheme in any case),
-/// the only ones `message.open` opens: a link's target is chosen by its
+/// the only ones `files.opener` gets: a link's target is chosen by its
 /// sender, and other schemes reach other programs.
 pub fn is_web_url(url: &str) -> bool {
     let scheme = |prefix: &str| {

@@ -205,8 +205,9 @@ impl App {
     }
 
     /// `picker.accept`: closes the picker and toggles the selected reaction,
-    /// opens the selected room by its ID, or opens the selected link. Without
-    /// items it stays open.
+    /// opens the selected room by its ID, or opens the selected link as
+    /// `message.open` opens a message's only link (see [`App::open_link`]).
+    /// Without items it stays open.
     pub(super) fn accept_picker(&mut self, effects: &mut Vec<Effect>) {
         let Some(mut open) = self
             .picker
@@ -227,7 +228,7 @@ impl App {
                 }
             }
             PickerKey::Room(id) => self.open_id(&id, effects),
-            PickerKey::Url(url) => self.open_url(url, effects),
+            PickerKey::Url(url) => self.open_link(url, effects),
         }
     }
 

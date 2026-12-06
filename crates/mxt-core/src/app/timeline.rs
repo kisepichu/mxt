@@ -9,7 +9,6 @@ use super::{App, Confirm, EventLookup, Focus, Motion, StatusKind, View};
 use crate::effect::{Effect, MatrixEffect, UiEffect, ViewContent};
 use crate::ids::{EventId, RoomId, TimelineId, Timestamp, UserId};
 use crate::msg::{EditorMode, EventPlace, Pane};
-use crate::rich::is_web_url;
 use crate::settings::ImagePreview;
 use crate::timeline::{
     ItemRef, MediaBytes, MessageContent, OwnEvent, SendState, TimelineDiff, TimelineEntry,
@@ -583,12 +582,12 @@ impl App {
         }
     }
 
-    /// `message.open`: downloads an attachment, opens the only `http://` or
-    /// `https://` link, or picks one of several. Links with other schemes are
-    /// left out (see [`is_web_url`]). An attachment that is still a local
-    /// echo is refused: the adapter downloads by remote event. A download
-    /// shows `Downloading <name>` until it is saved, which takes a while for
-    /// a large file.
+    /// `message.open`: downloads an attachment, opens the only link the
+    /// message offers (see [`RichText::links`](crate::rich::RichText::links))
+    /// with [`App::open_link`], or picks one of several. An attachment that
+    /// is still a local echo is refused: the adapter downloads by remote
+    /// event. A download shows `Downloading <name>` until it is saved, which
+    /// takes a while for a large file.
     pub(super) fn open_message(&mut self, effects: &mut Vec<Effect>) {
         let (Some(room), Some(item)) = (&self.open_room, self.timeline.cursor_item()) else {
             return;
@@ -606,12 +605,7 @@ impl App {
             }
             MessageContent::Text { rich, .. }
             | MessageContent::Notice(rich)
-            | MessageContent::Emote(rich) => rich
-                .links()
-                .into_iter()
-                .filter(|url| is_web_url(url))
-                .map(str::to_owned)
-                .collect(),
+            | MessageContent::Emote(rich) => rich.links().into_iter().map(str::to_owned).collect(),
             MessageContent::Sticker { .. }
             | MessageContent::Redacted
             | MessageContent::Undecryptable
@@ -621,13 +615,13 @@ impl App {
             return self.pick_link(links);
         }
         match links.pop() {
-            Some(url) => self.open_url(url, effects),
+            Some(url) => self.open_link(url, effects),
             None => self.set_status(StatusKind::Error, "Nothing to open"),
         }
     }
 
-    /// Opens `url`, which the timeline may show only as link text, so the
-    /// status line shows where it goes.
+    /// Opens `url` with `files.opener`; the timeline may show only its link
+    /// text, so the status line shows where it goes.
     pub(super) fn open_url(&mut self, url: String, effects: &mut Vec<Effect>) {
         self.set_status(StatusKind::Info, format!("Opening {url}"));
         effects.push(Effect::Ui(UiEffect::OpenUrl(url)));
@@ -655,12 +649,12 @@ impl App {
     /// what belongs to the previous one: its open thread, which it
     /// unsubscribes, its viewport, which must not count for the new room's
     /// entries before the new room is drawn, the wait for a jump's message
-    /// and `gd`'s question, with the loading status they show, the previews
-    /// it wants (those in flight keep their slots until answered), a message
-    /// view (a help view stays), the picker, a confirmation, the focus and
-    /// mention menu of its composer, and the search highlight, which the
-    /// next search shows again. Runs while the previous room is still the
-    /// open one.
+    /// and the question of `gd` or a link, with the loading status they
+    /// show, the previews it wants (those in flight keep their slots until
+    /// answered), a message view (a help view stays), the picker, a
+    /// confirmation, the focus and mention menu of its composer, and the
+    /// search highlight, which the next search shows again. Runs while the
+    /// previous room is still the open one.
     pub(super) fn reset_timeline(&mut self, effects: &mut Vec<Effect>) {
         if let (Some(open), Some(room)) = (self.thread.take(), &self.open_room) {
             effects.push(Effect::Matrix(MatrixEffect::UnsubscribeThread {

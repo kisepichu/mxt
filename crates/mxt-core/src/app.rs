@@ -5,6 +5,7 @@ mod command_line;
 mod composer;
 mod join;
 mod jumps;
+mod links;
 mod picker;
 mod previews;
 mod recovery;
@@ -118,6 +119,15 @@ enum Confirm {
     CreateDm {
         user: UserId,
     },
+    /// A link that `gx` opens names a room the user is not in, or a user
+    /// whose only direct message is a pending invite: `join` is the link
+    /// as written or the invite's room ID, `name` the room in the
+    /// question, and `event` the message the link names.
+    JoinRoom {
+        name: String,
+        join: String,
+        event: Option<EventId>,
+    },
 }
 
 impl Confirm {
@@ -125,15 +135,16 @@ impl Confirm {
         match self {
             Confirm::Redact { .. } => "Delete this message? (y/n)".to_owned(),
             Confirm::CreateDm { user } => format!("Create a direct message with {user}? (y/n)"),
+            Confirm::JoinRoom { name, .. } => format!("Join {name}? (y/n)"),
         }
     }
 }
 
-/// The question that `gd` asks the adapter (design, "Going to the
-/// replied-to message"): where `event` in `room` is, so that its timeline
-/// loads until the message arrives. `sought` names the message in the
-/// status lines, and `jump` is the position its jump records, taken when
-/// the key was pressed.
+/// The question that `gd` or a link to a message asks the adapter (design,
+/// "Going to the replied-to message" and "Links"): where `event` in `room`
+/// is, so that its timeline loads until the message arrives. `sought`
+/// names the message in the status lines, and `jump` is the position its
+/// jump records, taken when the key was pressed.
 struct EventLookup {
     room: RoomId,
     event: EventId,
@@ -228,15 +239,19 @@ pub struct App {
     secret: Option<LineEditor<RecoveryKey>>,
     /// The pending invites, sorted by name, for `:join`.
     invites: Vec<Invite>,
-    /// The answer to the latest `:join` or `y`, until the next key or paste.
+    /// The answer to the latest `:join`, `y` or link that `gx` looks up,
+    /// with the link's message and the position where `gx` was pressed,
+    /// until the next key or paste.
     join_wait: Option<JoinWait>,
     /// The positions before jumps, for `jump.back` and `jump.forward`.
     jumps: JumpList,
     /// The wait for a message that loads, until the next key or paste: a
-    /// jump list entry's, `thread.close`'s root, `gd`'s message.
+    /// jump list entry's, `thread.close`'s root, `gd`'s message, a link's
+    /// message or the time of a Discord message a link names.
     jump_wait: Option<JumpWait>,
-    /// `gd`'s `LocateEvent`, until the next key or paste, another room or
-    /// the room's removal; an answer for another room or event is ignored.
+    /// `LocateEvent` of `gd` or of a link to a message, until the next key
+    /// or paste, another room or the room's removal; an answer for another
+    /// room or event is ignored.
     event_lookup: Option<EventLookup>,
     /// The timeline previews being fetched: the shown timeline's wanted
     /// list, and the fetches in flight, for any room.
@@ -355,8 +370,7 @@ impl App {
             Msg::Invites(invites) => self.invites = invites,
             Msg::Joined { target, room, how } => self.joined(&target, room, how, &mut effects),
             Msg::NoDirectMessage { target, user } => self.no_direct_message(&target, user),
-            // Nothing sends `MatrixEffect::FindRoom` yet.
-            Msg::NotJoined { .. } => {}
+            Msg::NotJoined { target, invite } => self.not_joined(&target, invite),
             Msg::EventLocated { room, event, place } => {
                 self.event_located(&room, &event, place, &mut effects);
             }
@@ -715,6 +729,7 @@ impl App {
                 effects.push(Effect::Matrix(MatrixEffect::Redact { room, item }));
             }
             Confirm::CreateDm { user } => self.create_dm(user, effects),
+            Confirm::JoinRoom { name, join, event } => self.join_link(join, name, event, effects),
         }
     }
 

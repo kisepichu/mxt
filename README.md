@@ -14,8 +14,9 @@ macOS.
   unread badge per room.
 - `]u` and `[u` jump between unread rooms; a fuzzy room picker, also for
   unread mentions.
-- `:join` by alias, room ID, matrix.to link or invite, and direct messages by
-  user ID, bridged ones included.
+- `:join` by alias, room ID, matrix.to link, `matrix:` URI or invite, and
+  direct messages by user ID, bridged ones included.
+- `gx` opens Matrix links and links to bridged Discord messages inside mxt.
 - A timeline with formatting, replies, edits, reactions, threads (`t`, or
   `<CR>` on a message with replies) and read receipts, and a full-screen
   view for long messages, images and who reacted.

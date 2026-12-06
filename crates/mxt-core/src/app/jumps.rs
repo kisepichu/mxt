@@ -17,7 +17,7 @@ use crate::timeline::ItemRef;
 const JUMP_LIMIT: usize = 100;
 
 /// The status while older messages load to reach a wait's target, and
-/// while `gd` asks where its message is.
+/// while `gd` or a link asks where its message is.
 pub(super) const LOADING: &str = "Loading older messages…";
 
 /// How long the wait goes on once the room's start is loaded without the
@@ -123,28 +123,23 @@ pub(super) struct JumpWait {
 /// What a wait looks for in the shown timeline (design, "Jump list"): an
 /// event, or the remote item sent at a time, for a link to a bridged
 /// Discord message, which names no Matrix event. The jump list's entries,
-/// `thread.close` and `gd` wait for events.
+/// `thread.close`, `gd` and links to Matrix messages wait for events.
 pub(super) enum WaitTarget {
     Event(EventId),
     /// Settled once the timeline's oldest remote item is older than the
     /// time: the first remote item sent exactly then, else absent; once the
     /// start is loaded, the same choice at the grace period's end (see
     /// [`Timeline::find`](super::timeline::Timeline::find)).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "links to Discord messages wait for a time (owner work J, Task J3c)"
-        )
-    )]
     Time(Timestamp),
 }
 
-/// What `gd` looks for, which its status lines name.
+/// What `gd` or a link looks for, which its status lines name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sought {
     /// The message a reply replies to.
     Reply,
+    /// The message a link that `gx` opens names.
+    Link,
 }
 
 impl Sought {
@@ -153,6 +148,7 @@ impl Sought {
     pub(super) fn not_loaded(self) -> &'static str {
         match self {
             Sought::Reply => "The replied-to message is not loaded",
+            Sought::Link => "The linked message is not loaded",
         }
     }
 
@@ -161,6 +157,7 @@ impl Sought {
     pub(super) fn lookup_failed(self) -> &'static str {
         match self {
             Sought::Reply => "Could not look up the replied-to message",
+            Sought::Link => "Could not look up the linked message",
         }
     }
 }
@@ -179,7 +176,8 @@ pub(super) enum AfterGone {
     /// root.
     Follow,
     /// The cursor stays where it is, and the status line shows the sought
-    /// message's [`Sought::not_loaded`] as an error: `gd`'s wait.
+    /// message's [`Sought::not_loaded`] as an error: the wait of `gd` and
+    /// of a link.
     NotLoaded(Sought),
 }
 
@@ -257,14 +255,15 @@ impl App {
     }
 
     /// Records the position before a jump: opening another room, opening
-    /// or closing a thread, `gg`, `G`, a search or `gd` in the timeline.
+    /// or closing a thread, `gg`, `G`, a search, `gd` or a link in the
+    /// timeline.
     pub(super) fn record_jump(&mut self) {
         self.record_position(self.position());
     }
 
     /// Records `jump`, a position taken before the jump that it records
-    /// (`gd`'s, taken when the key was pressed); nothing for `None`, a
-    /// position without an open room.
+    /// (`gd`'s or a link's, taken when the key was pressed); nothing for
+    /// `None`, a position without an open room.
     pub(super) fn record_position(&mut self, jump: Option<Jump>) {
         if let Some(jump) = jump {
             self.jumps.record(jump);
