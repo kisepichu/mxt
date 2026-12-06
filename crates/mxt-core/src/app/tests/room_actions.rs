@@ -525,6 +525,16 @@ fn opening_a_direct_message_the_other_person_never_joined_says_so_until_they_joi
     // Another room's update leaves the note.
     app.update(Msg::RoomUpserted(room(A, 15, 1)));
     assert_eq!(status(&app), Some(NEVER_JOINED));
+    // The open room's own update, such as new unread counts, while the
+    // person is still invited, leaves it.
+    app.update(Msg::RoomUpserted(RoomSummary {
+        unread: UnreadCounts {
+            messages: 3,
+            ..UnreadCounts::default()
+        },
+        ..dm.clone()
+    }));
+    assert_eq!(status(&app), Some(NEVER_JOINED));
     // The person joined.
     app.update(Msg::RoomUpserted(RoomSummary {
         invitee: None,
@@ -534,6 +544,23 @@ fn opening_a_direct_message_the_other_person_never_joined_says_so_until_they_joi
     keys(&mut app, ":open a:ex<CR>:open b:ex<CR>");
     assert_eq!(app.open_room(), Some(&id(B)));
     assert_eq!(app.status(), None);
+}
+
+#[test]
+fn the_persons_join_leaves_another_status() {
+    let mut app = app();
+    let dm = invited_bot(room(B, 20, 0), Some("2026-03-01"));
+    app.update(Msg::RoomUpserted(dm.clone()));
+    keys(&mut app, "j<CR>");
+    assert_eq!(status(&app), Some(NEVER_JOINED));
+    keys(&mut app, ":open nomatch<CR>");
+    assert_eq!(status(&app), Some("No matching room"));
+    app.update(Msg::RoomUpserted(RoomSummary {
+        invitee: None,
+        ..dm
+    }));
+    assert_eq!(app.status().unwrap().kind, StatusKind::Error);
+    assert_eq!(status(&app), Some("No matching room"));
 }
 
 #[test]
