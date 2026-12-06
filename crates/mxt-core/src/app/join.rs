@@ -39,8 +39,11 @@ pub(super) enum JoinWait {
 
 /// A link that `gx` opens once its room does.
 pub(super) struct LinkOpen {
-    /// The alias, room ID or user ID the link names, for `Looking up …`
-    /// and the question.
+    /// The effect whose answer the wait is for.
+    asked: Asked,
+    /// For the lookup, the alias, room ID or user ID the link names, which
+    /// `Looking up …` and the question show; after `y`, the question's
+    /// name, which may be the pending invite's.
     name: String,
     /// The message the link names, which the cursor goes to.
     event: Option<EventId>,
@@ -48,6 +51,16 @@ pub(super) struct LinkOpen {
     /// the room is the open one; `None` after the question, since a room
     /// not joined is never the open one and opening it records the jump.
     jump: Option<Jump>,
+}
+
+/// The effect a link's wait is for: a late answer to an earlier lookup of
+/// the same link, which `y`'s join also waits for by the link as written,
+/// must not ask again.
+enum Asked {
+    /// `MatrixEffect::FindRoom`, whose `Msg::NotJoined` asks.
+    Find,
+    /// `MatrixEffect::Join` after `y`.
+    Join,
 }
 
 impl App {
@@ -104,7 +117,12 @@ impl App {
         self.set_status(StatusKind::Info, looking_up(&name));
         self.join_wait = Some(JoinWait::Answer {
             target: target.clone(),
-            link: Some(LinkOpen { name, event, jump }),
+            link: Some(LinkOpen {
+                asked: Asked::Find,
+                name,
+                event,
+                jump,
+            }),
         });
         effects.push(Effect::Matrix(MatrixEffect::FindRoom { target }));
     }
@@ -123,6 +141,7 @@ impl App {
         self.join_wait = Some(JoinWait::Answer {
             target: join.clone(),
             link: Some(LinkOpen {
+                asked: Asked::Join,
                 name,
                 event,
                 jump: None,
@@ -206,17 +225,27 @@ impl App {
         }
     }
 
-    /// `Msg::NotJoined`: while the link with `target` is waited for, the
-    /// question `Join <room>? (y/n)`, `<room>` the pending invite's name
-    /// when it is in `Msg::Invites`, else what the link names, and `y`
-    /// joins the invite's room, else the link (see [`App::join_link`]).
-    /// Nothing otherwise: a link opens nothing under a user who has moved
-    /// on, and `:join` never asks.
+    /// `Msg::NotJoined`: while the lookup of the link with `target` is
+    /// waited for, the question `Join <room>? (y/n)`, `<room>` the pending
+    /// invite's name when it is in `Msg::Invites`, else what the link
+    /// names, and `y` joins the invite's room, else the link (see
+    /// [`App::join_link`]). Nothing otherwise: a link opens nothing under a
+    /// user who has moved on, a late answer to an earlier lookup never asks
+    /// again during `y`'s join, and `:join` never asks.
     pub(super) fn not_joined(&mut self, target: &str, invite: Option<RoomId>) {
         let Some(JoinWait::Answer {
             link: Some(link), ..
         }) = self.join_wait.take_if(|wait| {
-            matches!(wait, JoinWait::Answer { target: waited, link: Some(_) } if waited == target)
+            matches!(
+                wait,
+                JoinWait::Answer {
+                    target: waited,
+                    link: Some(LinkOpen {
+                        asked: Asked::Find,
+                        ..
+                    }),
+                } if waited == target
+            )
         })
         else {
             return;

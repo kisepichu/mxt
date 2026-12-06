@@ -5,13 +5,14 @@
 //! `Inline::Mention` with its `url` for a pill to a room or a user.
 
 use super::files::{gx, image, info, link, link_item, matrix, open_url, rich, text};
-use super::threads::at;
+use super::jumps::{body, cursor_body, load, msgs};
+use super::threads::{at, located};
 use super::timeline::{event, msg, opened, paginate, reset, status};
 use super::*;
 use crate::msg::{EventPlace, JoinedHow};
 use crate::rich::{Block, Inline, MentionTarget};
 use crate::room::{BridgedChannel, Invite};
-use crate::timeline::{TimelineDiff, TimelineEntry};
+use crate::timeline::TimelineDiff;
 
 const A: &str = "!a:example.org";
 const B: &str = "!b:example.org";
@@ -76,13 +77,6 @@ fn locate(room: &str, n: u32) -> Effect {
         event: event(n),
     })
 }
-fn located(room: &str, n: u32, place: EventPlace) -> Msg {
-    Msg::EventLocated {
-        room: id(room),
-        event: event(n),
-        place,
-    }
-}
 fn joined(target: &str, room: &str, how: JoinedHow) -> Msg {
     Msg::Joined {
         target: target.into(),
@@ -95,26 +89,6 @@ fn not_joined(target: &str, invite: Option<&str>) -> Msg {
         target: target.into(),
         invite: invite.map(id),
     }
-}
-/// `message <n>` for each `n`.
-fn msgs(ns: std::ops::RangeInclusive<u32>) -> Vec<TimelineEntry> {
-    ns.map(msg).collect()
-}
-fn load(app: &mut App, room: &str, entries: Vec<TimelineEntry>) -> Vec<Effect> {
-    app.update(Msg::Timeline {
-        timeline: main_of(room),
-        diffs: vec![TimelineDiff::Reset(entries)],
-    })
-}
-/// The text of the message under the timeline cursor.
-fn cursor_body(app: &App) -> Option<String> {
-    match &app.timeline()[app.timeline_cursor()?] {
-        TimelineEntry::Item(item) => Some(item.content.plain_text()),
-        _ => None,
-    }
-}
-fn body(n: u32) -> Option<String> {
-    Some(format!("message {n}"))
 }
 /// The status, which must be an error.
 fn error(app: &App) -> Option<&str> {
@@ -499,6 +473,30 @@ fn an_answer_after_a_key_asks_nothing_and_join_never_asks() {
     );
     app.update(not_joined(MXT_URL, None));
     assert_eq!(app.confirmation(), None);
+    // The `:join`'s wait survives it: its answer opens the room.
+    app.update(joined(MXT_URL, A, JoinedHow::Already));
+    assert_eq!(app.open_room(), Some(&id(A)));
+}
+
+#[test]
+fn a_late_answer_to_an_earlier_lookup_does_not_ask_again_during_the_join() {
+    // `gx` again while the first lookup is slow: two lookups of the same
+    // link are in flight, and the first answer asks.
+    let mut app = looked_up_mxt();
+    assert_eq!(gx(&mut app), vec![find(MXT_URL)]);
+    app.update(not_joined(MXT_URL, None));
+    assert_eq!(keys(&mut app, "y"), vec![join(MXT_URL)]);
+    // The second answer arrives during the join, which waits for the
+    // same link as written.
+    assert_eq!(app.update(not_joined(MXT_URL, None)), vec![]);
+    assert_eq!(app.confirmation(), None);
+    assert_eq!(info(&app), Some("Joining…"));
+    app.update(joined(MXT_URL, NEW, JoinedHow::Joined));
+    assert_eq!(
+        app.update(Msg::RoomUpserted(room(NEW, 40, 0))),
+        vec![unsubscribe(C), subscribe(NEW)]
+    );
+    assert_eq!(app.open_room(), Some(&id(NEW)));
 }
 
 #[test]

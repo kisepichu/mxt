@@ -1,7 +1,7 @@
 //! The jump list (design, "Jump list").
 
 use super::files::{gx, link, rich};
-use super::threads::at;
+use super::threads::{at, located};
 use super::timeline::{event, item, local, msg, status};
 use super::*;
 use crate::app::jumps::{AfterGone, Sought, WaitTarget};
@@ -16,7 +16,7 @@ const B: &str = "!b:example.org";
 const C: &str = "!c:example.org";
 
 /// `message <n>` for each `n`.
-fn msgs(ns: std::ops::RangeInclusive<u32>) -> Vec<TimelineEntry> {
+pub(super) fn msgs(ns: std::ops::RangeInclusive<u32>) -> Vec<TimelineEntry> {
     ns.map(msg).collect()
 }
 /// `message <n>`, a reply to `message <to>`.
@@ -31,7 +31,7 @@ fn reply(n: u32, to: u32) -> TimelineEntry {
     }
     entry
 }
-fn load(app: &mut App, room: &str, entries: Vec<TimelineEntry>) -> Vec<Effect> {
+pub(super) fn load(app: &mut App, room: &str, entries: Vec<TimelineEntry>) -> Vec<Effect> {
     app.update(Msg::Timeline {
         timeline: main_of(room),
         diffs: vec![TimelineDiff::Reset(entries)],
@@ -55,13 +55,13 @@ fn opened_with(n: u32) -> App {
     app
 }
 /// The text of the message under the timeline cursor.
-fn cursor_body(app: &App) -> Option<String> {
+pub(super) fn cursor_body(app: &App) -> Option<String> {
     match &app.timeline()[app.timeline_cursor()?] {
         TimelineEntry::Item(item) => Some(item.content.plain_text()),
         _ => None,
     }
 }
-fn body(n: u32) -> Option<String> {
+pub(super) fn body(n: u32) -> Option<String> {
     Some(format!("message {n}"))
 }
 fn open_room(app: &App) -> &str {
@@ -574,13 +574,6 @@ fn linking(n: u32, url: &str) -> TimelineEntry {
     let text = format!("message {n}");
     rich(n, vec![Block::Paragraph(vec![link(&text, url)])])
 }
-fn located(room: &str, n: u32, place: EventPlace) -> Msg {
-    Msg::EventLocated {
-        room: id(room),
-        event: event(n),
-        place,
-    }
-}
 /// `!c` open with `entries`, the cursor following the newest.
 fn opened_on(entries: Vec<TimelineEntry>) -> App {
     let mut app = app();
@@ -620,6 +613,32 @@ fn a_link_to_a_message_of_the_open_room_is_one_jump() {
     let url = "https://matrix.to/#/!c:example.org/$1:example.org";
     let mut app = opened_on(vec![msg(1), msg(2), linking(3, url)]);
     assert_eq!(gx(&mut app), vec![]);
+    assert_eq!(cursor_body(&app), body(1));
+    back_to_the_link(&mut app, None);
+}
+
+#[test]
+fn an_alias_link_to_a_message_of_the_open_room_is_one_jump() {
+    let url = "https://matrix.to/#/#c:example.org/$1:example.org";
+    let mut app = opened_on(vec![msg(1), msg(2), linking(3, url)]);
+    assert_eq!(
+        gx(&mut app),
+        vec![Effect::Matrix(MatrixEffect::FindRoom {
+            target: url.into()
+        })]
+    );
+    // A message that arrives during the lookup moves the cursor, which
+    // follows the newest message, but not the jump.
+    app.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![TimelineDiff::PushBack(msg(4))],
+    });
+    assert_eq!(cursor_body(&app), body(4));
+    app.update(Msg::Joined {
+        target: url.into(),
+        room: id(C),
+        how: JoinedHow::Already,
+    });
     assert_eq!(cursor_body(&app), body(1));
     back_to_the_link(&mut app, None);
 }
@@ -665,11 +684,8 @@ fn a_link_from_a_thread_to_the_main_timeline_is_one_jump() {
 
 #[test]
 fn the_room_a_link_joins_after_y_is_one_jump() {
-    let entries = || {
-        let url = "https://matrix.to/#/#new:example.org/$5:example.org";
-        vec![msg(1), msg(2), linking(3, url)]
-    };
     let url = "https://matrix.to/#/#new:example.org/$5:example.org";
+    let entries = || vec![msg(1), msg(2), linking(3, url)];
     let mut app = opened_on(entries());
     gx(&mut app);
     app.update(Msg::NotJoined {
@@ -743,6 +759,79 @@ fn a_discord_link_is_one_jump_unless_its_message_is_absent_from_the_open_room() 
     assert_eq!(cursor_body(&app), body(3));
     keys(&mut app, "<C-o>");
     assert_eq!(status(&app), Some("No older jump"));
+}
+
+#[test]
+fn a_discord_link_from_a_thread_of_the_open_room_closes_it_unless_its_message_is_absent() {
+    let thread = TimelineId {
+        room: id(C),
+        thread: Some(event(3)),
+    };
+    let reset_thread = |app: &mut App| {
+        app.update(Msg::Timeline {
+            timeline: thread.clone(),
+            diffs: vec![TimelineDiff::Reset(vec![msg(3), linking(10, DISCORD_LINK)])],
+        })
+    };
+    // `!c` open with `main` and bridging the link's channel, then `t` on
+    // message 3, which records the first jump, and the cursor on the link
+    // in the thread.
+    let in_thread = |main: Vec<TimelineEntry>| {
+        let mut app = opened_on(main);
+        bridging(&mut app, C, 30);
+        keys(&mut app, "t");
+        reset_thread(&mut app);
+        assert_eq!(cursor_body(&app), body(10));
+        app
+    };
+    let shown = |app: &App| (app.shown_timeline(), cursor_body(app));
+    let close = Effect::Matrix(MatrixEffect::UnsubscribeThread {
+        room: id(C),
+        root: event(3),
+    });
+
+    // At message 2 of the main timeline, loaded at once or once an older
+    // message arrives: the thread closes, and the jump is the link's, in
+    // the thread.
+    let mut at_once = in_thread(vec![
+        at(DISCORD_T - 1, msg(1)),
+        at(DISCORD_T, msg(2)),
+        at(DISCORD_T + 10, msg(3)),
+    ]);
+    assert_eq!(gx(&mut at_once), vec![close.clone()]);
+    let mut loaded = in_thread(vec![at(DISCORD_T, msg(2)), at(DISCORD_T + 10, msg(3))]);
+    // The short main timeline loads older messages already, so no other
+    // page is asked for.
+    assert_eq!(gx(&mut loaded), vec![close]);
+    assert_eq!(status(&loaded), Some("Loading older messages…"));
+    assert_eq!(shown(&loaded), (Some(main_of(C)), body(3)));
+    loaded.update(Msg::Timeline {
+        timeline: main_of(C),
+        diffs: vec![TimelineDiff::PushFront(at(DISCORD_T - 1, msg(1)))],
+    });
+    for mut app in [at_once, loaded] {
+        assert_eq!(shown(&app), (Some(main_of(C)), body(2)));
+        keys(&mut app, "<C-o>");
+        reset_thread(&mut app);
+        assert_eq!(shown(&app), (Some(thread.clone()), body(10)));
+        keys(&mut app, "<C-o>");
+        assert_eq!(shown(&app), (Some(main_of(C)), body(3)));
+        keys(&mut app, "<C-o>");
+        assert_eq!(status(&app), Some("No older jump"));
+    }
+
+    // Absent from the main timeline at once: the thread stays, and
+    // nothing is recorded, so off the link `<C-o>` goes to `t`'s jump.
+    let mut app = in_thread(vec![
+        at(DISCORD_T - 5, msg(1)),
+        at(DISCORD_T + 5, msg(2)),
+        at(DISCORD_T + 10, msg(3)),
+    ]);
+    assert_eq!(gx(&mut app), vec![]);
+    assert_eq!(status(&app), Some("The linked message is not loaded"));
+    assert_eq!(shown(&app), (Some(thread.clone()), body(10)));
+    keys(&mut app, "k<C-o>");
+    assert_eq!(shown(&app), (Some(main_of(C)), body(3)));
 }
 
 #[test]

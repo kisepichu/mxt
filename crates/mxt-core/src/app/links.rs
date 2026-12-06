@@ -21,8 +21,9 @@ impl App {
     /// link, to a room not listed, an alias or a user, goes through the
     /// lookup (see [`App::look_up_link`]); a link to a Discord message whose
     /// channel a listed room bridges opens that room; anything else goes to
-    /// `files.opener`. The position where `gx` was pressed is taken here,
-    /// before anything moves.
+    /// `files.opener`. The position where `gx` was pressed is taken before
+    /// anything moves the cursor: here for the lookup, and in
+    /// [`App::open_linked`] and [`App::open_discord`] for a listed room.
     pub(super) fn open_link(&mut self, url: String, effects: &mut Vec<Effect>) {
         match Link::parse(&url) {
             Link::Matrix(MatrixLink::Room { room, event }) => {

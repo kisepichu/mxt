@@ -234,7 +234,7 @@ The main types in `mxt-core`:
   "Notification modes" in "Matrix adapter"), time of the latest activity,
   the time of the user's own latest read receipt (`last_read`, for the
   `read` sort key; see "Room list"), and the remote channels the room is
-  bridged to (`bridged: Vec<BridgedChannel>`, added after 0.1.6: each
+  bridged to (`bridged: Vec<BridgedChannel>`, added after 0.1.7: each
   `BridgedChannel { protocol, network: Option<String>, channel }` holds
   the `protocol.id`, `network.id` and `channel.id` of one of the room's
   bridge state events, for `message.open`'s Discord message links; see
@@ -275,7 +275,7 @@ The main types in `mxt-core`:
   block quote, ordered or unordered list). Paragraphs hold inline spans: text
   with bold, italic, strikethrough, inline code or spoiler style; links with a
   URL; mentions of users or rooms, with the URL of the anchor they come from
-  (`Inline::Mention { url }`, added after 0.1.6 for `message.open`; see
+  (`Inline::Mention { url }`, added after 0.1.7 for `message.open`; see
   "Links" in "Files and images"); custom emoticons shown by their alt text.
   The terminal adapter maps it to ratatui lines.
 - Composers: per timeline (`TimelineId`), so each room and each of its
@@ -375,7 +375,7 @@ covered by unit tests.
   the network and protocol names it reads the bridge bot (`bridgebot`) and
   the room type that mautrix bridges declare (`com.beeper.room_type.v2`, else
   `com.beeper.room_type`: `dm`, `group_dm`, or another value), and (added
-  after 0.1.6) the IDs of each event's `protocol`, `network` and `channel`
+  after 0.1.7) the IDs of each event's `protocol`, `network` and `channel`
   sections (their `id` fields, MSC2346), which the summary carries as
   `RoomSummary::bridged`: one `BridgedChannel` per event whose
   `protocol.id` and `channel.id` are non-empty strings, with `network`
@@ -771,8 +771,8 @@ covered by unit tests.
   matrix.to link or a `matrix:` URI to a user, a room ID or a room alias
   (`AnchorUri::Matrix` and `AnchorUri::MatrixTo`, ruma-html 0.10.0
   `html/matrix.rs:394-443`) becomes a mention span, which keeps the
-  `href` as written, `via` included (added after 0.1.6, for `gx`; up to
-  0.1.6 the span had no URL, so `gx` never saw a pill; see "Links" in
+  `href` as written, `via` included (added after 0.1.7, for `gx`; up to
+  0.1.7 the span had no URL, so `gx` never saw a pill; see "Links" in
   "Files and images"). An anchor to an event, or to any other URL, stays
   a link span; one whose `href` ruma does not accept (another scheme, a
   matrix.to link with another parameter) keeps its text without a link.
@@ -1205,7 +1205,7 @@ why, and exits. The next start logs in as a new device with fresh stores.
 | `COMMAND` | the `:` command line or a `/` search line is open | `command_line` table, then the line editor (see "Line editing") |
 | `PICKER` | the room picker, the emoji picker or the link picker is open | `picker` table, then the line editor of the query |
 | `VIEW` | the message view or a help view is open; the status line shows `VIEW` and the view editor's mode (`VIEW NORMAL`, `VIEW INSERT`, `VIEW VISUAL`, `VIEW SEARCH`) | `message_view` table while its editor is in normal or visual mode and no key waits for the next one (see "Input routing" above), then edtui |
-| `CONFIRM` | an action asks for confirmation, `:join` before it creates a direct message, or `gx` before it joins a room that a link names (added after 0.1.6) | `y` confirms, any other key cancels |
+| `CONFIRM` | an action asks for confirmation, `:join` before it creates a direct message, or `gx` before it joins a room that a link names (added after 0.1.7) | `y` confirms, any other key cancels |
 | `SECRET` | the recovery key is being entered | the line editor, masked; `<CR>` submits, `<Esc>` cancels; no keymap |
 
 In `NORMAL`, the room list and the timeline have no character cursor. They
@@ -1847,7 +1847,7 @@ rooms, as nvim's jump list does.
   timeline cursor (`/`, `n`, `N`); `message.goto_reply` (`gd`) when it
   moves the cursor, loads the message or goes to another timeline of the
   room (see "Threads"); and `message.open` (`gx`) when it opens a link in
-  mxt (added after 0.1.6): the room switch records it, or, for a link
+  mxt (added after 0.1.7): the room switch records it, or, for a link
   into the open room, the move to the linked message, so each link opened
   in mxt is one jump (see "Links" in "Files and images"). `gd` and a link
   into the open room take the position when the key is pressed and record
@@ -1888,14 +1888,14 @@ rooms, as nvim's jump list does.
   status. The next key or paste ends the wait before it does anything
   else, so the cursor never jumps under a user who has moved on; so do a
   failed page, whose error the status line shows, opening another room,
-  and losing the open room (`Msg::RoomRemoved`). `gd` and the links that
-  `gx` opens in mxt wait the same way (changed after 0.1.6; up to 0.1.6
-  `gd` loaded nothing in the timeline it was used in, and went into a
-  thread only): they put the cursor on the message once it loads, and
-  when it is gone the cursor stays where it is and the status line says
-  `The replied-to message is not loaded` or `The linked message is not
-  loaded` (see "Going to the replied-to message" in "Threads" and "Links"
-  in "Files and images").
+  and losing the open room (`Msg::RoomRemoved`). `gd` (changed after
+  0.1.6; up to 0.1.6 it loaded nothing in the timeline it was used in,
+  and went into a thread only) and the links that `gx` opens in mxt
+  (added after 0.1.7) wait the same way: they put the cursor on the
+  message once it loads, and when it is gone the cursor stays where it is
+  and the status line says `The replied-to message is not loaded` or
+  `The linked message is not loaded` (see "Going to the replied-to
+  message" in "Threads" and "Links" in "Files and images").
 - An entry whose room is not in the room list (the user left it) is
   skipped, and so is an entry whose event is not in its timeline (the
   room's main timeline, or the thread's)
@@ -2585,7 +2585,7 @@ and for talking to bridge bots. The core reads the argument as:
 - a user ID, `@` and text with a `:` (`@alice:example.org`);
 - a matrix.to link to one of those, `https://matrix.to/#/` followed by it,
   percent-encoded or not, optionally with `?via=<server>` parameters, or
-  (added after 0.1.6) a `matrix:` URI to one of them
+  (added after 0.1.7) a `matrix:` URI to one of them
   (`matrix:r/mxt:example.org`, `matrix:roomid/abc:example.org`,
   `matrix:u/alice:example.org`, percent-encoded or not, optionally with
   `via` and `action` parameters; see "Links" in "Files and images"); a
@@ -2603,7 +2603,7 @@ forms is taken as that form. A room ID of a room in the room list opens it
 at once, without a request. Otherwise the core shows `Joining…` and sends
 `MatrixEffect::Join { target }`: the argument as typed, or for an invite
 its room ID. The matrix adapter parses it with ruma (`MatrixToUri::parse`,
-`MatrixUri::parse` for `matrix:` URIs, added after 0.1.6,
+`MatrixUri::parse` for `matrix:` URIs, added after 0.1.7,
 `OwnedRoomOrAliasId`, `OwnedUserId`) and answers with one of:
 
 - `Msg::Joined { target, room, how }`, where `how` is `Already` (the user
@@ -2728,7 +2728,7 @@ Failures are status line errors, logged like every failure, and name
 neither the target nor the room, which can be an ID: `Joining failed: no
 room has this alias` when the room directory does not know the alias
 (`M_NOT_FOUND`); `Joining failed: not a room alias, room ID, user ID or
-Matrix link` when ruma rejects the target (`matrix.to link` up to 0.1.6,
+Matrix link` when ruma rejects the target (`matrix.to link` up to 0.1.7,
 before `matrix:` URIs); for a user target and
 `CreateDm` `Opening the direct message failed: <reason>`; otherwise
 `Joining failed: <reason>`, with the shortened reason other failures show
@@ -2736,7 +2736,7 @@ before `matrix:` URIs); for a user target and
 `CONFIRM` question names the user, but it is neither logged nor kept in
 the status line's history.
 
-Links that `gx` opens (added after 0.1.6; see "Links" in "Files and
+Links that `gx` opens (added after 0.1.7; see "Links" in "Files and
 images") join a room only after `y`. A link is chosen by its sender, so
 it must not join a room on one key, while `:join` stays a command that
 joins at once (the supervisor's decision, 2026-12-06). For a link to a
@@ -2897,17 +2897,17 @@ list, so mxt does not offer an event-level mention list.
   its text (not inside inline code; surrounding brackets, quotes and
   sentence punctuation, including full-width punctuation, are not part of
   the URL). `http://` and `https://` links are offered, and (added after
-  0.1.6) anchors to the `matrix:` URIs that mxt reads (links to messages;
+  0.1.7) anchors to the `matrix:` URIs that mxt reads (links to messages;
   see "Links" below); other schemes (`mailto:`, a `matrix:` URI that mxt
   does not read) are not. A message that offers no such link offers its
   room mentions instead, by their anchors' URLs, under the same rules
-  (added after 0.1.6; see "Links"), and its user mentions never: `@alice
-  see https://x.com` opens x.com at once, as up to 0.1.6, a message whose
+  (added after 0.1.7; see "Links"), and its user mentions never: `@alice
+  see https://x.com` opens x.com at once, as up to 0.1.7, a message whose
   only targets are room mentions (`see #general`) opens that room, with
   the picker when there are several, and one whose only target is a user
-  mention (`@alice`) says `Nothing to open`, as up to 0.1.6. Links to
+  mention (`@alice`) says `Nothing to open`, as up to 0.1.7. Links to
   Matrix rooms, users and messages and to bridged Discord messages open
-  in mxt (added after 0.1.6, below); every other link goes to
+  in mxt (added after 0.1.7, below); every other link goes to
   `files.opener`, and the status line shows `Opening <url>`, because the
   link text may differ from its target.
 - `gx` on an attachment shows `Downloading <name>`, downloads it to
@@ -2920,7 +2920,7 @@ list, so mxt does not offer an event-level mention list.
   existing file is never overwritten. The opener gets the path or URL as one
   argument and never runs through a shell; mxt does not wait for it, and its
   output is discarded.
-- Links (added after 0.1.6, the owner's request). `message.open` and the
+- Links (added after 0.1.7, the owner's request). `message.open` and the
   link picker's choice read each link in the core, with no request,
   before anything goes to `files.opener` (`mxt_core::link`):
   - A Matrix link is a matrix.to link, `https://matrix.to/#/` followed by
@@ -2956,7 +2956,7 @@ list, so mxt does not offer an event-level mention list.
     user's info), and bridged Discord replies often carry a mention of
     the person replied to, so `gx` must not start a direct message from
     one; `:join @user` stays the way to open it. A message whose only
-    target is a user mention says `Nothing to open`, as up to 0.1.6. Room
+    target is a user mention says `Nothing to open`, as up to 0.1.7. Room
     and user links mostly come as such pills: Element turns a pasted room
     or user permalink into one, mautrix-discord sends Discord's user and
     channel mentions as matrix.to anchors to the puppet and to the portal
@@ -2964,7 +2964,7 @@ list, so mxt does not offer an event-level mention list.
     `<https://matrix.to/#/#mxt:example.org>` as an anchor. A room mention
     beside a link, common in bridged rooms (`#general see
     https://x.com`), is not offered, so `gx` there opens the link at
-    once, as up to 0.1.6, rather than a picker, as it does for `@alice
+    once, as up to 0.1.7, rather than a picker, as it does for `@alice
     see https://x.com`. Event permalinks are link spans, not mentions, so
     they count as links, and so does a matrix.to link to a user written
     out in the text (a bare URL, not a pill), which opens the direct
@@ -3004,7 +3004,7 @@ list, so mxt does not offer an event-level mention list.
     of the open room that mxt cannot place, `Unknown`, `LocateFailed`)
     records nothing; one whose message is not found keeps the jump of
     the room it opened.
-- Discord message links (added after 0.1.6): the one place where mxt
+- Discord message links (added after 0.1.7): the one place where mxt
   relies on one bridge's behaviour, mautrix-discord's (read at its `main`,
   `0dd14c1`, 2026-11-05). It is kept small and apart, in
   `mxt_core::link::discord`, besides the generic bridge-state IDs the
@@ -3726,16 +3726,16 @@ default keys for `index = 1` … `9` (see "Default keymap").
 
 `room.join` (added after the first release) takes `target`, a non-empty
 string, required: a room alias, a room ID, a user ID, a matrix.to link, a
-`matrix:` URI (added after 0.1.6) or the name of a pending invite, read
+`matrix:` URI (added after 0.1.7) or the name of a pending invite, read
 as `:join` reads its argument when the action runs (see "Joining rooms
 and direct messages").
 
 `message.open` and `message.goto_reply` keep their names and take no
-arguments; what they do changed after 0.1.6: `message.open` opens links
+arguments; what they do changed: after 0.1.7, `message.open` opens links
 to Matrix rooms, users and messages and to bridged Discord messages in
-mxt (see "Links" in "Files and images"), and `message.goto_reply` loads
-older messages until the replied-to message arrives (see "Going to the
-replied-to message" in "Threads").
+mxt (see "Links" in "Files and images"), and after 0.1.6,
+`message.goto_reply` loads older messages until the replied-to message
+arrives (see "Going to the replied-to message" in "Threads").
 
 `room.notify` (added after 0.1.5) takes `mode`, `"all"` or `"mentions"`,
 which sets the room's mode to all messages or to mentions and keywords

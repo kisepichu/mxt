@@ -7,7 +7,7 @@ use crate::timeline::{ItemRef, MediaBytes, MessageContent, TimelineEntry};
 
 const C: &str = "!c:example.org";
 
-pub(super) fn ui(effect: UiEffect) -> Effect {
+fn ui(effect: UiEffect) -> Effect {
     Effect::Ui(effect)
 }
 pub(super) fn matrix(effect: MatrixEffect) -> Effect {
@@ -270,6 +270,14 @@ fn gx_offers_only_web_links_and_the_matrix_links_mxt_reads() {
                 1,
                 vec![Block::Paragraph(vec![
                     link("mail", "mailto:alice@example.org"),
+                    text(" or "),
+                    link("the room", "matrix:roomid/b:example.org"),
+                ])],
+            ),
+            rich(
+                2,
+                vec![Block::Paragraph(vec![
+                    link("mail", "mailto:alice@example.org"),
                     text(", "),
                     // A `matrix:` URI with an authority, which mxt does
                     // not read.
@@ -279,7 +287,7 @@ fn gx_offers_only_web_links_and_the_matrix_links_mxt_reads() {
                 ])],
             ),
             rich(
-                2,
+                3,
                 vec![Block::Paragraph(vec![
                     link("mail", "mailto:alice@example.org"),
                     text(" or read "),
@@ -295,6 +303,16 @@ fn gx_offers_only_web_links_and_the_matrix_links_mxt_reads() {
     assert_eq!(gx(&mut app), vec![]);
     assert!(app.picker().is_none());
     assert_eq!(status(&app), Some("Nothing to open"));
+    // The only `matrix:` link that mxt reads opens its room in mxt.
+    keys(&mut app, "k");
+    assert_eq!(
+        gx(&mut app),
+        vec![
+            matrix(MatrixEffect::UnsubscribeTimeline(id(C))),
+            matrix(MatrixEffect::SubscribeTimeline(id("!b:example.org"))),
+        ]
+    );
+    assert!(app.picker().is_none());
 }
 
 #[test]
