@@ -8,7 +8,7 @@
 //! previews per item").
 
 use std::cmp::Reverse;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::mem;
 use std::ops::RangeInclusive;
@@ -121,17 +121,19 @@ impl<'a> PreviewKey<'a> {
         }
     }
 
+    /// The key of the image `image` (its `mxc://` URI) of the item's link
+    /// preview at `index`.
+    pub(crate) fn link(item: &'a ItemRef, index: usize, image: &'a str) -> PreviewKey<'a> {
+        PreviewKey {
+            item,
+            part: PartKey::Link { index, image },
+        }
+    }
+
     fn of(preview: &'a PreviewRef) -> PreviewKey<'a> {
-        let part = match &preview.part {
-            PreviewPart::Media => PartKey::Media,
-            PreviewPart::Link { index, image } => PartKey::Link {
-                index: *index,
-                image,
-            },
-        };
         PreviewKey {
             item: &preview.item,
-            part,
+            part: PartKey::of(&preview.part),
         }
     }
 
@@ -156,24 +158,70 @@ impl<'a> PreviewKey<'a> {
     }
 }
 
+impl<'a> PartKey<'a> {
+    fn of(part: &'a PreviewPart) -> PartKey<'a> {
+        match part {
+            PreviewPart::Media => PartKey::Media,
+            PreviewPart::Link { index, image } => PartKey::Link {
+                index: *index,
+                image,
+            },
+        }
+    }
+}
+
+/// The previews that could not be fetched, decoded or encoded, by item: the
+/// layout looks up each slot's item and compares the item's one to a few
+/// marks, never the whole set.
+#[derive(Default)]
+struct Failed(HashMap<ItemRef, Vec<PreviewPart>>);
+
+impl Failed {
+    fn insert(&mut self, preview: PreviewRef) {
+        let parts = self.0.entry(preview.item).or_default();
+        if !parts.contains(&preview.part) {
+            parts.push(preview.part);
+        }
+    }
+
+    fn contains(&self, preview: PreviewKey<'_>) -> bool {
+        self.0
+            .get(preview.item)
+            .is_some_and(|parts| parts.iter().any(|part| PartKey::of(part) == preview.part))
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl Extend<PreviewRef> for Failed {
+    fn extend<I: IntoIterator<Item = PreviewRef>>(&mut self, previews: I) {
+        for preview in previews {
+            self.insert(preview);
+        }
+    }
+}
+
 /// The rows previews take, for laying out the timeline's entries.
 #[derive(Clone, Copy)]
 pub(crate) struct PreviewLayout<'p> {
     rows: ImageRows,
     cell: FontSize,
-    failed: &'p HashSet<PreviewRef>,
+    failed: &'p Failed,
 }
 
 impl PreviewLayout<'_> {
-    /// The target of `preview`, an image of `dimensions` under a line
-    /// `width` columns wide; `None` once it failed.
+    /// The target of `preview`, any of an item's previews, an image of
+    /// `dimensions` under a line `width` columns wide; `None` once it
+    /// failed.
     pub(crate) fn target(
         &self,
         preview: PreviewKey<'_>,
         dimensions: Option<(u32, u32)>,
         width: u16,
     ) -> Option<Target> {
-        if self.failed.iter().any(|failed| preview.is(failed)) {
+        if self.failed.contains(preview) {
             return None;
         }
         let dimensions = dimensions.filter(|&(width, height)| width > 0 && height > 0);
@@ -216,8 +264,8 @@ pub(crate) struct Previews {
     /// The preview whose job is with the worker.
     working: Option<PreviewRef>,
     /// The previews that could not be fetched, decoded or encoded, until
-    /// the shown timeline changes.
-    failed: HashSet<PreviewRef>,
+    /// the shown timeline changes, by item.
+    failed: Failed,
     /// The timeline the last frame showed (see [`Previews::begin_frame`]).
     shown: Option<TimelineId>,
     /// The targets of the last frame that laid them out, in order (see
@@ -265,7 +313,7 @@ impl Previews {
             kept: Vec::new(),
             pending: VecDeque::new(),
             working: None,
-            failed: HashSet::new(),
+            failed: Failed::default(),
             shown: None,
             targets: Vec::new(),
             reported: None,
@@ -296,7 +344,10 @@ impl Previews {
         let Some(&(_, target)) = self.targets.iter().find(|(target, _)| *target == preview) else {
             return;
         };
-        if self.is_queued(&preview) || self.failed.contains(&preview) || self.is_kept(&preview) {
+        if self.is_queued(&preview)
+            || self.failed.contains(PreviewKey::of(&preview))
+            || self.is_kept(&preview)
+        {
             return;
         }
         self.queue(preview, Source::Bytes(bytes), target);

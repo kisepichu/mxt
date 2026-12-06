@@ -308,6 +308,7 @@ fn text_view(n: u32) -> Effect {
     Effect::Ui(UiEffect::OpenView(ViewContent::Text {
         text: format!("message {n}"),
         matches: Vec::new(),
+        previews: Vec::new(),
         reactions: Vec::new(),
     }))
 }

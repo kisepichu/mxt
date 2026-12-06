@@ -1,6 +1,7 @@
 //! Layout and drawing, from the core state (design, "Layout", "Room names",
 //! "Unread badges"). Colors come only from the 16-color palette.
 
+use std::borrow::Cow;
 use std::ops::{Range, RangeInclusive};
 
 use edtui::{Highlight, Index2};
@@ -45,7 +46,7 @@ pub(crate) const ERROR: Style = Style::new().fg(Color::Red);
 
 /// Between the groups of the status line.
 const GAP: &str = "  ";
-const ELLIPSIS: &str = "…";
+pub(crate) const ELLIPSIS: &str = "…";
 /// What the composer's top rule is drawn of: the block's border.
 const RULE: &str = HORIZONTAL;
 /// Between the network part and the room part of a displayed name.
@@ -140,19 +141,22 @@ pub(crate) struct View {
 }
 
 impl View {
-    /// An image's details are its name, then its size and dimensions. The
-    /// lines of who reacted follow the text or the details after an empty
-    /// line (design, "Who reacted"). A text's search matches, byte ranges
-    /// in the message's text, which comes first, are underlined and bold
-    /// (design, "Search and jumps"): the editor draws a selection
-    /// reversed, and a selection's style replaces a highlight's.
+    /// An image's details are its name, then its size and dimensions. A
+    /// text's link previews follow it, each after an empty line (design,
+    /// "Link previews in the message view"), and the lines of who reacted
+    /// follow the text, its previews or the details after an empty line
+    /// (design, "Who reacted"). A text's search matches, byte ranges in the
+    /// message's text, which comes first, are underlined and bold (design,
+    /// "Search and jumps"): the editor draws a selection reversed, and a
+    /// selection's style replaces a highlight's.
     pub(crate) fn new(content: ViewContent, register: SharedRegister) -> View {
-        let (mut text, matches, reactions, image) = match content {
+        let (mut text, matches, previews, reactions, image) = match content {
             ViewContent::Text {
                 text,
                 matches,
+                previews,
                 reactions,
-            } => (text, matches, reactions, None),
+            } => (text, matches, previews, reactions, None),
             ViewContent::Image {
                 item,
                 name,
@@ -170,10 +174,14 @@ impl View {
                 } else {
                     format!("{name}\n{}", details.join(GAP))
                 };
-                (text, Vec::new(), reactions, Some(item))
+                (text, Vec::new(), Vec::new(), reactions, Some(item))
             }
         };
         let highlights = match_highlights(&text, &matches);
+        for preview in &previews {
+            text.push_str("\n\n");
+            text.push_str(preview);
+        }
         if !reactions.is_empty() {
             text.push('\n');
             for line in &reactions {
@@ -884,6 +892,29 @@ pub(crate) fn fit<'a>(segments: &[(&'a str, Style)], width: usize) -> (Vec<Span<
     (spans, used)
 }
 
+/// `text` on one row of `width` columns; when it is wider, cut at its
+/// start: `…` and as much of its end as fits, at grapheme cluster
+/// boundaries, as browsers elide a host so that its end, the registrable
+/// part, stays visible. Borrowed when `text` is and fits.
+pub(crate) fn fit_start(text: Cow<'_, str>, style: Style, width: usize) -> Span<'_> {
+    if text_width(&text) <= width {
+        return Span::styled(text, style);
+    }
+    let Some(budget) = width.checked_sub(text_width(ELLIPSIS)) else {
+        return Span::styled("", style);
+    };
+    let mut used = 0;
+    let mut start = text.len();
+    for (at, grapheme) in text.grapheme_indices(true).rev() {
+        used += grapheme_width(grapheme);
+        if used > budget {
+            break;
+        }
+        start = at;
+    }
+    Span::styled(format!("{ELLIPSIS}{}", &text[start..]), style)
+}
+
 fn segments_width(segments: &[(&str, Style)]) -> usize {
     segments.iter().map(|(text, _)| text_width(text)).sum()
 }
@@ -1141,6 +1172,7 @@ pub(crate) mod tests {
         ViewContent::Text {
             text: "message 3".to_owned(),
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: Vec::new(),
         }
     }
@@ -1265,6 +1297,7 @@ pub(crate) mod tests {
         let content = ViewContent::Text {
             text: "see foo.bar(baz) now".to_owned(),
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: Vec::new(),
         };
         let mut view = View::new(content, register.clone());
@@ -1286,6 +1319,7 @@ pub(crate) mod tests {
         let content = ViewContent::Text {
             text: "日本のテキスト\nmatch".to_owned(),
             matches: vec![9..15, 22..27],
+            previews: Vec::new(),
             reactions: Vec::new(),
         };
         let mut view = View::new(content, SharedRegister::default());
@@ -1330,6 +1364,7 @@ pub(crate) mod tests {
         let content = ViewContent::Text {
             text: "message 3".to_owned(),
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: reactions(),
         };
         let view = View::new(content, SharedRegister::default());
@@ -1352,6 +1387,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_message_view_shows_link_previews_between_the_text_and_who_reacted() {
+        let content = ViewContent::Text {
+            text: "see two links".to_owned(),
+            matches: Vec::new(),
+            previews: vec![
+                "First\nOne\ntwo\nhttps://www.example.org/a".to_owned(),
+                "Second\nhttps://www.example.org/b".to_owned(),
+            ],
+            reactions: vec!["👍 Alice, you".to_owned()],
+        };
+        let view = View::new(content, SharedRegister::default());
+        assert_eq!(
+            view.editor.state.lines.to_string(),
+            "see two links\n\nFirst\nOne\ntwo\nhttps://www.example.org/a\n\n\
+             Second\nhttps://www.example.org/b\n\n👍 Alice, you"
+        );
+    }
+
+    #[test]
     fn a_reaction_line_of_many_names_wraps_at_the_views_width() {
         let names: Vec<String> = (1..=30).map(|n| format!("Name{n:02}")).collect();
         // `👍 ` 3 columns, the names 180, the separators 58.
@@ -1360,6 +1414,7 @@ pub(crate) mod tests {
         let content = ViewContent::Text {
             text: "hi".to_owned(),
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: vec![line],
         };
         let mut view = View::new(content, SharedRegister::default());
@@ -1444,6 +1499,7 @@ pub(crate) mod tests {
         let content = ViewContent::Text {
             text: "message 3".to_owned(),
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: vec!["👍 Alice, you".to_owned()],
         };
         let mut view = View::new(content, register.clone());

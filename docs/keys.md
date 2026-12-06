@@ -69,6 +69,13 @@ arrive) and `(unsupported: …)`. An image's or a sticker's preview follows
 its line, at most `ui.timeline.image_rows` rows tall (16 by default),
 unless `ui.timeline.images = "off"` (see
 [Configuration](configuration.md#uitimeline)).
+A link preview that a message carries (Beeper and mautrix bridges send
+them; mautrix-discord sends Discord's link embeds) follows it, dim and
+after `▏`: its title in bold, up to two rows of its description and the
+link's host, then its image, sized as an image's preview; `<CR>` shows
+previews in full. mxt never fetches the linked page.
+`ui.timeline.link_previews = "off"` hides them (see
+[Configuration](configuration.md#uitimeline)).
 A message taller than the pane is cut with `[+N lines]`; `<CR>` shows it in
 full. On a thread root with replies `<CR>` opens the thread, and `<CR>` on
 the root there shows it in full. Date dividers and a `new messages` line,
@@ -255,9 +262,12 @@ too. In a thread, `<CR>` shows every message in full, the root included.
 The view lists each reaction shown under the message, in that order, with
 who reacted, oldest first (`👍 Alice, Bob, you`; a user ID where mxt has
 no name), under the text or under an image's size line, after an empty
-line. The lines are part of the view's text, so `y` and the view's `/` see
-them, while the timeline's `yy` copies the message alone. The view shows
-the reactions as they were when it opened; open it again for newer ones.
+line. Before them, the view of a text message, a notice or an emote shows
+each of its link previews after an empty line: its title, its whole
+description and its URL. The lines are part of the view's text, so `y` and
+the view's `/` see them, while the timeline's `yy` copies the message
+alone. The view shows the reactions as they were when it opened; open it
+again for newer ones.
 
 A message that failed for a passing reason, such as a lost connection, also
 goes out by itself once the sync is back; `R` is for the others.

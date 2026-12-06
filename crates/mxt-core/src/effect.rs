@@ -261,10 +261,17 @@ pub enum ViewContent {
     /// message's has the byte ranges of the search's matches on it while
     /// the highlight is shown (design, "Search and jumps"); a help view's
     /// has none. The matches are in `text`, which comes first, never in the
-    /// reaction lines.
+    /// previews or the reaction lines. `previews` are the texts of the
+    /// message's link previews in its order
+    /// ([`LinkPreview::view_text`](crate::timeline::LinkPreview::view_text)),
+    /// which the view appends each after an empty line, after the text and
+    /// before the reaction lines (design, "Link previews in the message
+    /// view"): only for a text message, a notice and an emote, empty for
+    /// every other message and for the help views.
     Text {
         text: String,
         matches: Vec<Range<usize>>,
+        previews: Vec<String>,
         reactions: Vec<String>,
     },
     /// An image message or a sticker: its name (a sticker's body), size and

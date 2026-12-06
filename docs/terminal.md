@@ -204,9 +204,13 @@ In the message view:
 
 Unless `ui.timeline.images = "off"` (previews were off by default up to
 mxt 0.1.7), image messages and stickers show a preview under their
-`[image: …]` or `[sticker: …]` line, at most `ui.timeline.image_rows`
-rows tall (16 by default):
+`[image: …]` or `[sticker: …]` line, and link previews their image under
+their rows, at most `ui.timeline.image_rows` rows tall (16 by default):
 
+- A link preview's image is a preview too, sized and fetched the same way
+  as an image message's. mxt fetches it from your homeserver, where the
+  sender's client or bridge uploaded it, never from the linked site (see
+  [Configuration](configuration.md#uitimeline)).
 - The protocol is the message view's, except where iTerm2 graphics or
   sixel would pass through tmux, which neither moves nor removes them when
   the timeline scrolls: with `"iterm2"` inside tmux, with `"sixel"` inside

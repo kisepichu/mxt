@@ -4,7 +4,8 @@ use crate::ids::{EventId, TxnId, UserId};
 use crate::msg::EventPlace;
 use crate::rich::{Block, Inline, RichText, Style};
 use crate::timeline::{
-    ItemRef, MessageContent, ReactionGroup, ReplyPreview, TimelineDiff, TimelineEntry, TimelineItem,
+    ItemRef, LinkImage, LinkPreview, MessageContent, ReactionGroup, ReplyPreview, TimelineDiff,
+    TimelineEntry, TimelineItem,
 };
 
 pub(super) fn event(n: u32) -> EventId {
@@ -404,6 +405,7 @@ fn message_view_opens_and_closes() {
         vec![Effect::Ui(UiEffect::OpenView(ViewContent::Text {
             text: "first line\nsecond line".into(),
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: Vec::new(),
         }))]
     );
@@ -479,6 +481,7 @@ fn the_message_view_lists_who_reacted_in_the_order_of_the_chips() {
         vec![Effect::Ui(UiEffect::OpenView(ViewContent::Text {
             text: "hi".into(),
             matches: Vec::new(),
+            previews: Vec::new(),
             reactions: vec!["👍 Alice, you".into(), "🎉 @bob:example.org".into()],
         }))]
     );
@@ -529,6 +532,124 @@ fn the_message_view_of_an_image_or_a_sticker_lists_who_reacted_too() {
             dimensions: Some((640, 480)),
             reactions: vec!["👍 you".into()],
         })))
+    );
+}
+
+/// `entry`, an item, carrying two link previews: the first with a
+/// description of two lines, the second with an image and no description.
+fn with_link_previews(entry: TimelineEntry) -> TimelineEntry {
+    with(entry, |item| {
+        item.link_previews = vec![
+            LinkPreview {
+                url: "https://www.example.org/a".into(),
+                title: Some("First".into()),
+                description: Some("One\ntwo".into()),
+                image: None,
+            },
+            LinkPreview {
+                url: "https://www.example.org/b".into(),
+                title: Some("Second".into()),
+                description: None,
+                image: Some(LinkImage {
+                    url: "mxc://example.org/image".into(),
+                    dimensions: None,
+                }),
+            },
+        ];
+    })
+}
+
+/// The content of the view `<CR>` opens, which is closed again.
+fn view_content(app: &mut App) -> ViewContent {
+    let content = match keys(app, "<CR>").as_slice() {
+        [Effect::Ui(UiEffect::OpenView(content)), ..] => content.clone(),
+        other => panic!("{other:?}"),
+    };
+    keys_in(app, "q", Some(EditorMode::Normal));
+    content
+}
+
+#[test]
+fn the_message_view_of_a_text_a_notice_or_an_emote_shows_its_link_previews() {
+    let mut app = opened();
+    let notice = with(msg(2), |item| {
+        item.content = MessageContent::Notice(RichText::plain("a notice"));
+    });
+    let emote = with(msg(3), |item| {
+        item.content = MessageContent::Emote(RichText::plain("waves"));
+    });
+    reset(
+        &mut app,
+        vec![
+            with_link_previews(item(remote(1), "hello, see hello")),
+            with_link_previews(notice),
+            with_link_previews(emote),
+        ],
+    );
+    let previews = || {
+        vec![
+            "First\nOne\ntwo\nhttps://www.example.org/a".to_owned(),
+            "Second\nhttps://www.example.org/b".to_owned(),
+        ]
+    };
+    let text = |text: &str, matches| ViewContent::Text {
+        text: text.into(),
+        matches,
+        previews: previews(),
+        reactions: Vec::new(),
+    };
+    // The search's matches stay in the text.
+    keys(&mut app, "/hello<CR>");
+    assert_eq!(
+        view_content(&mut app),
+        text("hello, see hello", vec![0..5, 11..16])
+    );
+    keys(&mut app, "j");
+    assert_eq!(view_content(&mut app), text("a notice", Vec::new()));
+    keys(&mut app, "j");
+    assert_eq!(view_content(&mut app), text("waves", Vec::new()));
+}
+
+#[test]
+fn the_message_view_of_a_file_or_an_image_leaves_its_link_previews_out() {
+    let mut app = opened();
+    let file = with(msg(1), |item| {
+        item.content = MessageContent::File {
+            name: "notes.txt".into(),
+            size: None,
+            mime: None,
+        };
+    });
+    let image = with(msg(2), |item| {
+        item.content = MessageContent::Image {
+            name: "cat.png".into(),
+            size: None,
+            dimensions: None,
+        };
+    });
+    reset(
+        &mut app,
+        vec![with_link_previews(file), with_link_previews(image)],
+    );
+    assert_eq!(
+        view_content(&mut app),
+        ViewContent::Image {
+            item: remote(2),
+            name: "cat.png".into(),
+            size: None,
+            dimensions: None,
+            reactions: Vec::new(),
+        }
+    );
+    keys(&mut app, "k");
+    assert_eq!(
+        view_content(&mut app),
+        ViewContent::Text {
+            text: "notes.txt".into(),
+            matches: Vec::new(),
+            previews: Vec::new(),
+            reactions: Vec::new(),
+        }
     );
 }
 

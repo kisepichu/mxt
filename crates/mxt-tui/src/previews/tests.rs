@@ -4,9 +4,11 @@ use std::time::Duration;
 use image::{ImageFormat, Rgb, RgbImage};
 use mxt_core::ids::{EventId, RoomId, TimelineId, Timestamp, UserId};
 use mxt_core::mention::Member;
-use mxt_core::timeline::{MessageContent, TimelineDiff, TimelineEntry, TimelineItem};
+use mxt_core::timeline::{
+    LinkImage, LinkPreview, MessageContent, TimelineDiff, TimelineEntry, TimelineItem,
+};
 use ratatui::buffer::Cell;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use ratatui_image::protocol::kitty::Kitty;
 
 use super::*;
@@ -27,6 +29,37 @@ fn media(n: u32) -> PreviewRef {
         item: item(n),
         part: PreviewPart::Media,
     }
+}
+
+const IMAGE: &str = "mxc://example.org/image";
+const OTHER: &str = "mxc://example.org/other";
+
+/// The image `image` of the link preview at `index` of the item `$<n>`.
+fn link(n: u32, index: usize, image: &str) -> PreviewRef {
+    PreviewRef {
+        item: item(n),
+        part: PreviewPart::Link {
+            index,
+            image: image.to_owned(),
+        },
+    }
+}
+
+/// `entry`, an item, carrying one link preview with a title and the image
+/// `image` of 100 by 50 pixels.
+fn with_link(mut entry: TimelineEntry, image: &str) -> TimelineEntry {
+    if let TimelineEntry::Item(item) = &mut entry {
+        item.link_previews = vec![LinkPreview {
+            url: "https://www.example.org/a".to_owned(),
+            title: Some("A title".to_owned()),
+            description: None,
+            image: Some(LinkImage {
+                url: image.to_owned(),
+                dimensions: Some((100, 50)),
+            }),
+        }];
+    }
+    entry
 }
 
 /// The image message with the event `$<n>` and the image's `dimensions`.
@@ -808,4 +841,70 @@ fn a_preview_under_the_mention_menu_is_left_out() {
     for y in [7, 8] {
         assert_eq!(screen.cell(60, y).symbol(), " ", "row {y}");
     }
+}
+
+/// An image message `$1` with a link preview after a message: `open`
+/// reported the own image and the link preview's.
+fn image_with_link() -> (App, Screen) {
+    let entries = vec![message(0), with_link(image(1, (100, 50)), IMAGE)];
+    let mut screen = screen(12, previews(2, tmux(), Limits::DEFAULT));
+    let app = open(&mut screen, entries);
+    (app, screen)
+}
+
+#[test]
+fn a_failed_own_image_never_stands_in_for_a_link_preview_s_image() {
+    let (app, mut screen) = image_with_link();
+    previews_of(&mut screen).fail(media(1));
+    assert_eq!(wanted(&app, &mut screen), Some(vec![link(1, 0, IMAGE)]));
+    // The item's six rows end the pane: its header on screen row 3, the
+    // preview's rows on 5 and 6, dim after `▏`, and its image on 7 and 8.
+    let previews = previews_of(&mut screen);
+    previews.show(link(1, 0, IMAGE), png(100, 50));
+    settle(previews);
+    assert_eq!(wanted(&app, &mut screen), Some(vec![]));
+    assert_eq!(screen.cell(2, 5).symbol(), "▏");
+    assert!(screen.cell(2, 5).modifier.contains(Modifier::DIM));
+    assert!(screen.cell(4, 5).modifier.contains(Modifier::BOLD));
+    assert!(sixel(screen.cell(2, 7)));
+}
+
+#[test]
+fn a_kept_own_image_never_stands_in_for_a_link_preview_s_image() {
+    let (app, mut screen) = image_with_link();
+    show(&mut screen, &[1], &png(100, 50));
+    assert_eq!(wanted(&app, &mut screen), Some(vec![link(1, 0, IMAGE)]));
+    assert_eq!(kept(previews_of(&mut screen)), items(&[1]));
+}
+
+#[test]
+fn link_preview_images_that_differ_only_in_their_image_stay_apart() {
+    let mut screen = screen(12, previews(2, tmux(), Limits::DEFAULT));
+    // The item's six rows end the pane, its image on screen rows 7 and 8.
+    let mut app = open(&mut screen, vec![message(0), with_link(message(1), IMAGE)]);
+    let previews = previews_of(&mut screen);
+    previews.show(link(1, 0, IMAGE), png(100, 50));
+    settle(previews);
+    screen.draw(&app, None);
+    assert!(sixel(screen.cell(2, 7)));
+
+    // An edit gives the preview another image: the kept one is not drawn
+    // for it, and the other is wanted.
+    app.update(Msg::Timeline {
+        timeline: TimelineId::main(RoomId::new(ROOM)),
+        diffs: vec![TimelineDiff::Set(1, with_link(message(1), OTHER))],
+    });
+    assert_eq!(wanted(&app, &mut screen), Some(vec![link(1, 0, OTHER)]));
+    screen.repaint();
+    screen.draw(&app, None);
+    assert!(!any_sixel(&screen));
+    // The old image failing leaves the new one's rows and its place in the
+    // list.
+    previews_of(&mut screen).fail(link(1, 0, IMAGE));
+    assert_eq!(frame(&app, &mut screen), (Some((0, 1)), None));
+    let previews = previews_of(&mut screen);
+    previews.show(link(1, 0, OTHER), png(100, 50));
+    settle(previews);
+    screen.draw(&app, None);
+    assert!(sixel(screen.cell(2, 7)));
 }
