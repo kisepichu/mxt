@@ -453,8 +453,11 @@ In a thread:
 
 In the timeline, `gd` on a reply to a message in a thread (sent from a
 client without threads) opens that thread with the cursor on the message,
-loading older replies until it arrives. A message that neither the
-timeline nor a thread that mxt knows holds is not loaded, as before.
+loading older replies until it arrives. To find the thread of a message
+that mxt does not have, it asks your homeserver for the message once; when
+that fails, the status line says `Could not look up the replied-to
+message: …`. A message in no thread that the timeline does not hold is not
+loaded, as before.
 
 Opening and closing a thread are jumps (see [The jump list](#the-jump-list)):
 `<C-o>` after `t` or `<CR>` goes back to the root in the timeline, and
