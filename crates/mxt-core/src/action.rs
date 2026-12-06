@@ -101,8 +101,9 @@ pub enum Action {
     RoomMarkRead,
     RoomMute,
     RoomUnmute,
-    /// `:join`: an alias, a room ID, a user ID, a matrix.to link or the name
-    /// of a pending invite, read when the action runs.
+    /// `:join`: an alias, a room ID, a user ID, a matrix.to link, a
+    /// `matrix:` URI or the name of a pending invite, read when the action
+    /// runs.
     RoomJoin {
         target: String,
     },

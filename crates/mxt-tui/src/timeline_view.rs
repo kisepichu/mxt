@@ -1693,6 +1693,7 @@ mod tests {
             Inline::Mention {
                 text: "@Alice".into(),
                 target: alice.clone(),
+                url: "https://matrix.to/#/@alice:example.org".into(),
                 spoiler: true,
             },
             Inline::Emoticon {
@@ -1702,6 +1703,7 @@ mod tests {
             Inline::Mention {
                 text: "@Alice".into(),
                 target: alice,
+                url: "https://matrix.to/#/@alice:example.org".into(),
                 spoiler: false,
             },
             Inline::Emoticon {

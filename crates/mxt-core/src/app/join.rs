@@ -11,6 +11,8 @@ use crate::room::Invite;
 
 /// What a matrix.to link starts with.
 const MATRIX_TO: &str = "https://matrix.to/#/";
+/// What a `matrix:` URI starts with, in any case.
+const MATRIX_SCHEME: &str = "matrix:";
 /// The status while the adapter answers a `MatrixEffect::Join`.
 const JOINING: &str = "Joining…";
 /// The status while the adapter answers a `MatrixEffect::CreateDm`.
@@ -26,10 +28,10 @@ pub(super) enum JoinWait {
 }
 
 impl App {
-    /// `room.join`: an alias, a room ID, a user ID or a matrix.to link by
-    /// its form goes to the adapter as typed, except that a room ID of a
-    /// listed room opens at once; anything else is the name of a pending
-    /// invite, whose room ID goes to the adapter.
+    /// `room.join`: an alias, a room ID, a user ID, a matrix.to link or a
+    /// `matrix:` URI by its form goes to the adapter as typed, except that
+    /// a room ID of a listed room opens at once; anything else is the name
+    /// of a pending invite, whose room ID goes to the adapter.
     pub(super) fn join(&mut self, argument: &str, effects: &mut Vec<Effect>) {
         let target = if has_target_form(argument) {
             let room = RoomId::new(argument);
@@ -126,7 +128,8 @@ impl App {
 }
 
 /// An alias (`#` and text with a `:`), a room ID (`!` and text), a user ID
-/// (`@` and text with a `:`) or a matrix.to link, without whitespace.
+/// (`@` and text with a `:`), a matrix.to link or a `matrix:` URI (the
+/// scheme in any case), without whitespace; a link's prefix alone is none.
 fn has_target_form(argument: &str) -> bool {
     if argument.contains(char::is_whitespace) {
         return false;
@@ -137,9 +140,14 @@ fn has_target_form(argument: &str) -> bool {
     if let Some(rest) = argument.strip_prefix('!') {
         return !rest.is_empty();
     }
-    argument
-        .strip_prefix(MATRIX_TO)
-        .is_some_and(|rest| !rest.is_empty())
+    let matrix_uri = argument
+        .get(..MATRIX_SCHEME.len())
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(MATRIX_SCHEME))
+        && argument.len() > MATRIX_SCHEME.len();
+    matrix_uri
+        || argument
+            .strip_prefix(MATRIX_TO)
+            .is_some_and(|rest| !rest.is_empty())
 }
 
 /// The pending invite whose name matches `query` best, as `:open` matches

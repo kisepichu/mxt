@@ -41,6 +41,12 @@ pub enum Inline {
     Mention {
         text: String,
         target: MentionTarget,
+        /// The `href` of the anchor the mention comes from, as written,
+        /// `via` included (design, "HTML bodies" in "Matrix adapter").
+        /// `message.open` offers it for a room mention when the message has
+        /// no other link, and never for a user mention (design, "Links" in
+        /// "Files and images").
+        url: String,
         spoiler: bool,
     },
     /// A custom emoticon, shown by its alt text.
@@ -402,9 +408,14 @@ mod tests {
         MentionTarget::User(UserId::new(id))
     }
     fn mention(text: &str, target: MentionTarget) -> Inline {
+        let url = match &target {
+            MentionTarget::User(user) => format!("https://matrix.to/#/{user}"),
+            MentionTarget::Room(room) => format!("https://matrix.to/#/{room}"),
+        };
         Inline::Mention {
             text: text.into(),
             target,
+            url,
             spoiler: false,
         }
     }

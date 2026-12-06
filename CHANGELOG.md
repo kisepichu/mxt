@@ -8,6 +8,12 @@ marked **Breaking:**.
 
 ## [Unreleased]
 
+### Added
+
+- `:join` also takes `matrix:` URIs (`matrix:r/mxt:example.org`,
+  `matrix:roomid/…`, `matrix:u/alice:example.org`), with their `via`
+  servers, as it takes matrix.to links.
+
 ## [0.1.7] - 2026-12-06
 
 ### Changed

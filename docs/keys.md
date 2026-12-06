@@ -566,15 +566,16 @@ setting goes back and the status line shows the error.
 | a room alias, `#name:server` | Joins the room and opens it. |
 | a room ID, `!id:server` | Joins the room, which also accepts a pending invite to it, and opens it; a room in the room list opens at once. |
 | a user ID, `@name:server` | Opens your direct message with that person, below. |
-| a matrix.to link, `https://matrix.to/#/` and one of the above, with or without `?via=<server>` | As for what it links to; a link to a message opens its room. The `via` servers help your homeserver find a room it is not in. |
+| a matrix.to link, `https://matrix.to/#/` and one of the above, with or without `?via=<server>`, or a `matrix:` URI to one of them (`matrix:r/name:server`, `matrix:roomid/id:server`, `matrix:u/name:server`, optionally with `/e/<event>`, `via=<server>` and `action`) | As for what it links to; a link to a message opens its room. The `via` servers help your homeserver find a room it is not in. |
 | anything else | The name of a pending invite, matched as `:open` matches room names: joins it, which accepts the invite. When two invites have that name, `<Tab>` completes their room IDs instead. |
 
 The status line says `Joining…`, then `Joined <room>` when the room opens,
-or why it failed. A room you are already in just opens. A key you press
-before the answer arrives keeps the room from opening under you; it still
-appears in the room list. mxt does not list spaces: a space you are in is
-an error, and `:join` of another space joins it, then says that mxt does
-not list it.
+or why it failed, such as `Joining failed: not a room alias, room ID, user
+ID or Matrix link` for a link mxt cannot read. A room you are already in
+just opens. A key you press before the answer arrives keeps the room from
+opening under you; it still appears in the room list. mxt does not list
+spaces: a space you are in is an error, and `:join` of another space joins
+it, then says that mxt does not list it.
 
 `:join @name:server` looks for a direct message with that person, in this
 order, and opens the first room it finds (the most recently active one

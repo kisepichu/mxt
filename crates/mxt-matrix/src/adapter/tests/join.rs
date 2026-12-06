@@ -1,8 +1,9 @@
 //! `:join`: room targets and the direct message lookup (design, "Joining
-//! rooms and direct messages"). `/join` by ID or alias and the `m.direct`
-//! account data have no mock in `MatrixMockServer`, so plain wiremock mocks
-//! answer them; every test that must not create a room says so with
-//! `mock_create_room().expect(0)`.
+//! rooms and direct messages"), and `FindRoom`, which finds them for a link
+//! without joining (design, "Links that `gx` opens"). `/join` by ID or
+//! alias and the `m.direct` account data have no mock in
+//! `MatrixMockServer`, so plain wiremock mocks answer them; every test that
+//! must not create a room says so with `mock_create_room().expect(0)`.
 
 use matrix_sdk::ruma::{
     OwnedRoomId, OwnedUserId, RoomVersionId,
@@ -44,6 +45,19 @@ fn join(target: &str) -> MatrixEffect {
 fn create_dm(user: &str) -> MatrixEffect {
     MatrixEffect::CreateDm {
         user: UserId::new(user),
+    }
+}
+
+fn find(target: &str) -> MatrixEffect {
+    MatrixEffect::FindRoom {
+        target: target.to_owned(),
+    }
+}
+
+fn not_joined(target: &str, invite: Option<&str>) -> Msg {
+    Msg::NotJoined {
+        target: target.to_owned(),
+        invite: invite.map(RoomId::new),
     }
 }
 
@@ -273,7 +287,7 @@ async fn an_unknown_alias_and_a_refused_join_say_why() {
     );
     assert_eq!(
         adapter.answer(join("nonsense")).await,
-        failed("Joining failed: not a room alias, room ID, user ID or matrix.to link")
+        failed("Joining failed: not a room alias, room ID, user ID or Matrix link")
     );
 }
 
@@ -287,9 +301,31 @@ async fn a_link_that_makes_ruma_panic_is_not_a_target() {
     ] {
         assert_eq!(
             adapter.answer(join(link)).await,
-            failed("Joining failed: not a room alias, room ID, user ID or matrix.to link")
+            failed("Joining failed: not a room alias, room ID, user ID or Matrix link")
         );
     }
+}
+
+#[tokio::test]
+async fn a_matrix_uri_s_via_reaches_the_request() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter
+        .server
+        .mock_room_directory_resolve_alias()
+        .ok("!mxt:example.org", vec!["example.org".to_owned()])
+        .expect(1)
+        .mount()
+        .await;
+    adapter.mock_join("!mxt:example.org", 1).await;
+    adapter
+        .mock_create_event(json!({ "room_version": "11" }))
+        .await;
+    let uri = "matrix:r/mxt:example.org?via=other.org";
+    assert_eq!(
+        adapter.answer(join(uri)).await,
+        joined(uri, "!mxt:example.org", JoinedHow::Joined)
+    );
+    assert_eq!(adapter.join_via().await, [["other.org"]]);
 }
 
 #[tokio::test]
@@ -349,11 +385,9 @@ async fn a_space_the_join_entered_is_an_error() {
     );
 }
 
-#[tokio::test]
-async fn a_room_in_m_direct_is_opened() {
-    let mut adapter = Adapter::without_rooms().await;
-    adapter.creates_nothing().await;
-    // A third member: only `m.direct` finds it.
+/// `!dm:example.org`, the direct message with Bob in `m.direct`, with a
+/// third member: only `m.direct` finds it.
+async fn sync_direct_message_with_bob(adapter: &Adapter) {
     let room = room_with("!dm:example.org", &[ME, BOB, "@carol:example.org"], 0);
     let direct = EventFactory::new()
         .direct()
@@ -365,10 +399,19 @@ async fn a_room_in_m_direct_is_opened() {
             sync.add_joined_room(room).add_global_account_data(direct);
         })
         .await;
-    assert_eq!(
-        adapter.answer(join(BOB)).await,
-        joined(BOB, "!dm:example.org", JoinedHow::Already)
-    );
+}
+
+#[tokio::test]
+async fn a_room_in_m_direct_is_opened() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.creates_nothing().await;
+    sync_direct_message_with_bob(&adapter).await;
+    for target in [BOB, "matrix:u/bob:example.org"] {
+        assert_eq!(
+            adapter.answer(join(target)).await,
+            joined(target, "!dm:example.org", JoinedHow::Already)
+        );
+    }
 }
 
 #[tokio::test]
@@ -705,4 +748,213 @@ async fn pending_invites_reach_the_core_with_their_names_when_they_change() {
         .await;
     rooms.check_invites().await;
     assert_eq!(from_rooms.try_recv(), Ok(book_club("Reading club")));
+}
+
+#[tokio::test]
+async fn find_room_answers_a_joined_room_by_its_id_or_aliases_without_a_request() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.mock_join("!mxt:example.org", 0).await;
+    adapter
+        .server
+        .mock_room_directory_resolve_alias()
+        .ok("!mxt:example.org", Vec::new())
+        .expect(0)
+        .mount()
+        .await;
+    let aliases = EventFactory::new().sender(&user_id(ME)).canonical_alias(
+        Some("#mxt:example.org".try_into().unwrap()),
+        vec!["#mxt-old:example.org".try_into().unwrap()],
+    );
+    let room = room_with("!mxt:example.org", &[ME], 0).add_state_event(aliases);
+    adapter.server.sync_room(&adapter.client, room).await;
+    for link in [
+        "https://matrix.to/#/!mxt:example.org/$event:example.org",
+        "https://matrix.to/#/%23mxt%3Aexample.org?via=other.org",
+        "matrix:r/mxt-old:example.org",
+    ] {
+        assert_eq!(
+            adapter.answer(find(link)).await,
+            joined(link, "!mxt:example.org", JoinedHow::Already)
+        );
+    }
+}
+
+#[tokio::test]
+async fn find_room_resolves_an_alias_the_store_does_not_know_and_joins_nothing() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.mock_join("!mxt:example.org", 0).await;
+    let room = room_with("!mxt:example.org", &[ME], 0);
+    adapter.server.sync_room(&adapter.client, room).await;
+    for (alias, room) in [
+        ("#mxt-new:example.org", "!mxt:example.org"),
+        ("#other:example.org", "!other:example.org"),
+    ] {
+        adapter
+            .server
+            .mock_room_directory_resolve_alias()
+            .for_alias(alias)
+            .ok(room, vec!["example.org".to_owned()])
+            .expect(1)
+            .mount()
+            .await;
+    }
+    let known = "https://matrix.to/#/#mxt-new:example.org";
+    assert_eq!(
+        adapter.answer(find(known)).await,
+        joined(known, "!mxt:example.org", JoinedHow::Already)
+    );
+    let other = "https://matrix.to/#/#other:example.org?via=other.org";
+    assert_eq!(adapter.answer(find(other)).await, not_joined(other, None));
+}
+
+#[tokio::test]
+async fn find_room_of_an_unknown_alias_or_an_unread_link_says_why() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter
+        .server
+        .mock_room_directory_resolve_alias()
+        .not_found()
+        .mount()
+        .await;
+    assert_eq!(
+        adapter.answer(find("matrix:r/nowhere:example.org")).await,
+        failed("Opening the link failed: no room has this alias")
+    );
+    // One that would make ruma panic.
+    assert_eq!(
+        adapter.answer(find("https://matrix.to/#///x")).await,
+        failed("Opening the link failed: not a room alias, room ID, user ID or Matrix link")
+    );
+}
+
+#[tokio::test]
+async fn find_room_of_a_room_not_joined_sends_no_request() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.mock_join("!far:example.org", 0).await;
+    adapter
+        .server
+        .mock_room_directory_resolve_alias()
+        .ok("!far:example.org", Vec::new())
+        .expect(0)
+        .mount()
+        .await;
+    let invited = "!invited:example.org";
+    let invite = invite(invited, "@carol:other.example", false);
+    adapter.server.sync_room(&adapter.client, invite).await;
+    let far = "matrix:roomid/far:example.org?via=example.org";
+    assert_eq!(adapter.answer(find(far)).await, not_joined(far, None));
+    let link = "https://matrix.to/#/!invited:example.org/$event:example.org";
+    assert_eq!(
+        adapter.answer(find(link)).await,
+        not_joined(link, Some(invited))
+    );
+}
+
+#[tokio::test]
+async fn find_room_of_an_alias_of_an_invited_room_answers_the_invite() {
+    let mut adapter = Adapter::without_rooms().await;
+    let invited = "!invited:example.org";
+    let invite = invite(invited, "@carol:other.example", false);
+    adapter.server.sync_room(&adapter.client, invite).await;
+    adapter
+        .server
+        .mock_room_directory_resolve_alias()
+        .for_alias("#invited:example.org")
+        .ok(invited, vec!["other.example".to_owned()])
+        .expect(1)
+        .mount()
+        .await;
+    adapter
+        .server
+        .mock_room_join(&room_id(invited))
+        .ok()
+        .expect(0)
+        .mount()
+        .await;
+    adapter.mock_join(invited, 0).await;
+    let link = "https://matrix.to/#/%23invited%3Aexample.org";
+    assert_eq!(
+        adapter.answer(find(link)).await,
+        not_joined(link, Some(invited))
+    );
+}
+
+#[tokio::test]
+async fn find_room_of_a_joined_space_is_an_error() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.mock_join("!space:example.org", 0).await;
+    adapter
+        .server
+        .mock_room_directory_resolve_alias()
+        .for_alias("#space:example.org")
+        .ok("!space:example.org", Vec::new())
+        .expect(1)
+        .mount()
+        .await;
+    let create = EventFactory::new()
+        .create(&user_id(ME), RoomVersionId::V11)
+        .with_space_type();
+    let space = room_with("!space:example.org", &[ME], 0).add_state_event(create);
+    adapter.server.sync_room(&adapter.client, space).await;
+    for link in [
+        "https://matrix.to/#/!space:example.org",
+        // Resolved to the space.
+        "https://matrix.to/#/#space:example.org",
+    ] {
+        assert_eq!(
+            adapter.answer(find(link)).await,
+            failed("The room is a space, which mxt does not list"),
+            "{link}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn find_room_of_a_user_finds_the_direct_message() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.creates_nothing().await;
+    sync_direct_message_with_bob(&adapter).await;
+    let link = format!("https://matrix.to/#/{BOB}");
+    assert_eq!(
+        adapter.answer(find(&link)).await,
+        joined(&link, "!dm:example.org", JoinedHow::Already)
+    );
+}
+
+#[tokio::test]
+async fn find_room_of_a_user_with_a_pending_direct_invite_does_not_accept_it() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.creates_nothing().await;
+    let room = "!invite:example.org";
+    adapter
+        .server
+        .sync_room(&adapter.client, invite(room, BOB, true))
+        .await;
+    adapter
+        .server
+        .mock_room_join(&room_id(room))
+        .ok()
+        .expect(0)
+        .mount()
+        .await;
+    adapter.mock_join(room, 0).await;
+    let link = format!("https://matrix.to/#/{BOB}");
+    assert_eq!(
+        adapter.answer(find(&link)).await,
+        not_joined(&link, Some(room))
+    );
+}
+
+#[tokio::test]
+async fn find_room_of_a_user_without_a_direct_message_says_so() {
+    let mut adapter = Adapter::without_rooms().await;
+    adapter.creates_nothing().await;
+    let link = format!("https://matrix.to/#/{BOB}");
+    assert_eq!(
+        adapter.answer(find(&link)).await,
+        Msg::NoDirectMessage {
+            target: link,
+            user: UserId::new(BOB),
+        }
+    );
 }

@@ -517,10 +517,17 @@ mod tests {
 
     #[test]
     fn mentions_for_edit_keeps_the_user_mentions_still_in_the_body() {
-        let pill = |text: &str, target: MentionTarget| Inline::Mention {
-            text: text.into(),
-            target,
-            spoiler: false,
+        let pill = |text: &str, target: MentionTarget| {
+            let id = match &target {
+                MentionTarget::User(user) => user.to_string(),
+                MentionTarget::Room(room) => room.clone(),
+            };
+            Inline::Mention {
+                text: text.into(),
+                target,
+                url: format!("https://matrix.to/#/{id}"),
+                spoiler: false,
+            }
         };
         let content = RichText {
             blocks: vec![

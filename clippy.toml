@@ -1,0 +1,9 @@
+# ruma panics on some malformed matrix.to links. `mxt-matrix` checks each
+# link with `matrix_to::is_safe` before these calls, so they are refused
+# everywhere else; the guarded call sites say so with
+# `#[expect(clippy::disallowed_methods, reason = …)]`. The re-exports through
+# `matrix_sdk::ruma` are the same items.
+disallowed-methods = [
+    { path = "ruma_html::ElementData::to_matrix", reason = "panics on some malformed matrix.to links; read elements through `html::to_matrix`, which checks `matrix_to::is_safe`" },
+    { path = "ruma_common::MatrixToUri::parse", reason = "panics on some malformed matrix.to links; check `matrix_to::is_safe` first" },
+]

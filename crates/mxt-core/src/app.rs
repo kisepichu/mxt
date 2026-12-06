@@ -355,6 +355,8 @@ impl App {
             Msg::Invites(invites) => self.invites = invites,
             Msg::Joined { target, room, how } => self.joined(&target, room, how, &mut effects),
             Msg::NoDirectMessage { target, user } => self.no_direct_message(&target, user),
+            // Nothing sends `MatrixEffect::FindRoom` yet.
+            Msg::NotJoined { .. } => {}
             Msg::EventLocated { room, event, place } => {
                 self.event_located(&room, &event, place, &mut effects);
             }

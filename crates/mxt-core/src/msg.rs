@@ -39,8 +39,9 @@ pub enum SyncState {
     Retrying,
 }
 
-/// How the user is in the room a `MatrixEffect::Join` or
-/// `MatrixEffect::CreateDm` answered with.
+/// How the user is in the room a `MatrixEffect::Join`,
+/// `MatrixEffect::CreateDm` or `MatrixEffect::FindRoom` (only `Already`)
+/// answered with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinedHow {
     /// The user was in the room before.
@@ -216,18 +217,26 @@ pub enum Msg {
     },
     /// The pending invites, sorted by name; replaces the ones before.
     Invites(Vec<Invite>),
-    /// The room of `MatrixEffect::Join` or `MatrixEffect::CreateDm` with
-    /// `target` (for `CreateDm`, the user ID).
+    /// The room of `MatrixEffect::Join`, `MatrixEffect::CreateDm` or
+    /// `MatrixEffect::FindRoom` with `target` (for `CreateDm`, the user ID).
     Joined {
         target: String,
         room: RoomId,
         how: JoinedHow,
     },
-    /// `MatrixEffect::Join` with `target`, a user ID or a link to one, found
-    /// no direct message with `user`.
+    /// `MatrixEffect::Join` or `MatrixEffect::FindRoom` with `target`, a
+    /// user ID or a link to one, found no direct message with `user`.
     NoDirectMessage {
         target: String,
         user: UserId,
+    },
+    /// `MatrixEffect::FindRoom` with `target` names a room the user is not
+    /// in, or a user whose only direct message is a pending invite; `invite`
+    /// is the room ID of the user's pending invite to it, which joining
+    /// accepts, else `None` (design, "Links that `gx` opens").
+    NotJoined {
+        target: String,
+        invite: Option<RoomId>,
     },
     /// Where `event` in `room` is, answering `MatrixEffect::LocateEvent`.
     EventLocated {

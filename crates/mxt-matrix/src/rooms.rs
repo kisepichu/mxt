@@ -19,8 +19,8 @@ use mxt_core::{
     ids::{RoomId, Timestamp},
     msg::Msg,
     room::{
-        BridgeInfo, Invite, NotificationMode, RoomKind, RoomName, RoomSummary, UnreadCounts,
-        network_name,
+        BridgeInfo, BridgedChannel, Invite, NotificationMode, RoomKind, RoomName, RoomSummary,
+        UnreadCounts, network_name,
     },
 };
 use tokio::sync::{
@@ -49,6 +49,9 @@ pub(crate) struct RoomFacts {
     /// The time of the user's own latest read receipt (see `last_read`).
     pub last_read: Option<Timestamp>,
     pub bridge: Option<BridgeInfo>,
+    /// The bridge state's channel IDs (`bridges::Bridge::channels`), empty
+    /// without a bridge.
+    pub bridged: Vec<BridgedChannel>,
     pub canonical_parent_name: Option<String>,
     /// One entry per joined parent space, `""` for unnamed ones.
     pub joined_parent_names: Vec<String>,
@@ -83,6 +86,7 @@ pub(crate) fn summary(facts: &RoomFacts) -> RoomSummary {
         mode: facts.mode,
         latest_activity: facts.latest,
         last_read: facts.last_read,
+        bridged: facts.bridged.clone(),
     }
 }
 
@@ -482,6 +486,10 @@ async fn room_facts(
         None => (false, None),
     };
     let parents = parent_spaces(client, room).await?;
+    let (bridge, bridged) = match bridge {
+        Some(bridge) => (Some(bridge.info), bridge.channels),
+        None => (None, Vec::new()),
+    };
     let facts = RoomFacts {
         id: RoomId::new(room.room_id().as_str()),
         display_name: room.display_name().await?.to_string(),
@@ -498,7 +506,8 @@ async fn room_facts(
             .latest_event_timestamp()
             .map(|ts| Timestamp::from_millis(ts.0.into())),
         last_read: last_read(room).await?,
-        bridge: bridge.map(|bridge| bridge.info),
+        bridge,
+        bridged,
         canonical_parent_name: parents
             .iter()
             .find(|parent| parent.canonical && parent.name.is_some())
@@ -771,6 +780,7 @@ mod tests {
             latest: None,
             last_read: None,
             bridge: None,
+            bridged: Vec::new(),
             canonical_parent_name: None,
             joined_parent_names: Vec::new(),
         }
@@ -800,6 +810,22 @@ mod tests {
         let summary = summary(&channel);
         assert_eq!(summary.name, name(Some("myserver"), "general"));
         assert_eq!(summary.kind, RoomKind::Group);
+    }
+
+    #[test]
+    fn summary_carries_the_bridged_channels() {
+        let general = BridgedChannel {
+            protocol: "discordgo".into(),
+            network: Some("81384788765712384".into()),
+            channel: "81384788765712385".into(),
+        };
+        let channel = RoomFacts {
+            bridge: bridge(Some("myserver"), Some("Discord")),
+            bridged: vec![general.clone()],
+            ..facts("general")
+        };
+        assert_eq!(summary(&channel).bridged, [general]);
+        assert!(summary(&facts("Lobby")).bridged.is_empty());
     }
 
     #[test]

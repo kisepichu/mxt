@@ -450,6 +450,7 @@ mod tests {
             mode: NotificationMode::Default,
             latest_activity: at.map(Timestamp::from_millis),
             last_read: None,
+            bridged: Vec::new(),
         }
     }
 
