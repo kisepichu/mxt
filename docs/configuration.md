@@ -292,7 +292,7 @@ image_rows = 12
 | `images` | `"on"` | `"on"`, `"off"` | `"on"` shows image messages and stickers with a preview under their `[image: …]` or `[sticker: …]` line, in the graphics protocol of the message view (see [Terminal setup](terminal.md#previews-in-the-timeline)). `"off"` shows the line alone. `ui.image_preview = "off"` turns previews off too. |
 | `image_rows` | `16` | an integer from 1 to 50 | The most rows a preview takes. A preview keeps the image's proportions within that many rows and the timeline's width, and is never larger than the image. |
 
-Up to mxt 0.1.6, `images` was `"off"` by default; `images = "off"` keeps
+Up to mxt 0.1.7, `images` was `"off"` by default; `images = "off"` keeps
 that. In a terminal without sixel, kitty or iTerm2 graphics, and inside
 WSL unless mxt runs over SSH, previews are half blocks (see
 [Terminal setup](terminal.md#images)). Previews fetch the images on and

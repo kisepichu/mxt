@@ -203,7 +203,7 @@ In the message view:
 ### Previews in the timeline
 
 Unless `ui.timeline.images = "off"` (previews were off by default up to
-mxt 0.1.6), image messages and stickers show a preview under their
+mxt 0.1.7), image messages and stickers show a preview under their
 `[image: …]` or `[sticker: …]` line, at most `ui.timeline.image_rows`
 rows tall (16 by default):
 

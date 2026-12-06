@@ -302,7 +302,7 @@ fn the_timeline_s_image_rows_are_an_integer_from_1_to_50() {
     }
     for rows in ["0", "51", "-8"] {
         // An error also while previews are off.
-        let text = format!("{MINIMAL}[ui.timeline]\nimage_rows = {rows}\n");
+        let text = format!("{MINIMAL}[ui.timeline]\nimage_rows = {rows}\nimages = \"off\"\n");
         assert_eq!(
             err_at(&text),
             (
@@ -313,7 +313,9 @@ fn the_timeline_s_image_rows_are_an_integer_from_1_to_50() {
             "{rows}"
         );
     }
-    let (line, column, message) = err_at(&format!("{MINIMAL}[ui.timeline]\nimage_rows = \"8\"\n"));
+    let (line, column, message) = err_at(&format!(
+        "{MINIMAL}[ui.timeline]\nimage_rows = \"8\"\nimages = \"off\"\n"
+    ));
     assert_eq!((line, column), (4, 14));
     assert!(
         message.starts_with("ui.timeline.image_rows: invalid type"),
