@@ -7,11 +7,11 @@ stickers show their preview in the timeline by default (`[ui.timeline]
 images` is `"on"`). J2: `gd` loads older messages until the replied-to
 message arrives, in the timeline or thread that holds it, instead of
 saying that it is not loaded. J3: `gx` opens links to Matrix rooms,
-users and messages (matrix.to links and `matrix:` URIs, and room and user
-mentions when the message has no other link) and links to
-Discord messages bridged by mautrix-discord inside mxt, asking `Join
-<room>? (y/n)` before it joins a room, as one jump for `<C-o>`; every
-other link goes to `files.opener` as now.
+users and messages (matrix.to links and `matrix:` URIs, and room
+mentions when the message has no other link; user mentions never) and
+links to Discord messages bridged by mautrix-discord inside mxt, asking
+`Join <room>? (y/n)` before it joins a room, as one jump for `<C-o>`;
+every other link goes to `files.opener` as now.
 
 **Architecture:** J1 changes one fallback in `mxt`'s configuration and
 the documentation. J2 is two tasks. J2a (slot a) replaces
@@ -32,11 +32,12 @@ in `RoomSummary::bridged`, keeps a pill's `href` on its mention span
 link names, without joining) answered by `Msg::Joined { how: Already }`,
 the new `Msg::NotJoined { target, invite }` or `Msg::NoDirectMessage`,
 and reads `matrix:` URIs in `:join`. J3c (slot b) wires `message.open`
-and the link picker: `RichText::links()` offers mentions only when the
-message has no other link; Matrix links open their room, ask before a
-join and go to their event as `gd` does; Discord links find their room
-in the room list and their message by time, through a second wait
-target, `WaitTarget::Time`; the rest goes to `files.opener`.
+and the link picker: `RichText::links()` offers room mentions only when
+the message has no other link, and user mentions never; Matrix links
+open their room, ask before a join and go to their event as `gd` does;
+Discord links find their room in the room list and their message by
+time, through a second wait target, `WaitTarget::Time`; the rest goes to
+`files.opener`.
 
 **Tech Stack:** Rust 2024; matrix-sdk and matrix-sdk-ui 0.19.1
 (`Room::load_or_fetch_event`, `Client::resolve_room_alias`,
@@ -583,20 +584,23 @@ nothing sends `FindRoom` or reads `url` before J3c.
   matrix `rooms.rs`.
 - [ ] `rich.rs`: `Inline::Mention { text, target, url: String, spoiler }`,
   `url` documented: the `href` of the anchor the mention comes from, as
-  written, `via` included, which `message.open` offers when the message
-  has no other link (design, "HTML bodies" and "Links"). Every
-  constructor gets it: core `rich.rs` tests, `mention.rs`'s
+  written, `via` included, which `message.open` offers for a room mention
+  when the message has no other link and never for a user mention
+  (design, "HTML bodies" and "Links"). Every constructor gets it: core
+  `rich.rs` tests, `mention.rs`'s
   `mentions_for_edit_keeps_the_user_mentions_still_in_the_body`,
   `app/tests/composer.rs`, `app/tests/files.rs`'s
   `gx_without_a_link_or_an_attachment_has_nothing_to_open` (`url:
-  "https://matrix.to/#/@alice:example.org"`, still `Nothing to open`
-  until J3c), tui `timeline_view.rs` tests. The matches with `..`
-  (`rich.rs`, `html.rs`, `timeline_view.rs`) stay.
+  "https://matrix.to/#/@alice:example.org"`, still `Nothing to open`,
+  after J3c too, since a user mention is never offered), tui
+  `timeline_view.rs` tests. The matches with `..` (`rich.rs`, `html.rs`,
+  `timeline_view.rs`) stay.
 - [ ] `html.rs`: `Link::Mention { target, url }`, `url` the raw `href`
   that `attribute(element, "href")` already reads (`:177`), which
   `Line::push` copies into `Inline::Mention`; the doc comments of `Link`
-  and `mention()` say that a mention keeps its link. The tests' expected
-  mentions gain their `href`s.
+  and `mention()` say that a mention keeps its link. Every mention keeps
+  its `href`, a user mention's too, which `gx` does not offer (question
+  9). The tests' expected mentions gain their `href`s.
 - [ ] `bridges.rs`: `Bridge::channels: Vec<BridgedChannel>`;
   `parse_bridge` reads `protocol.id`, `network.id` and `channel.id` as
   strings, blank ones as missing, and gives a channel only with a
@@ -696,20 +700,23 @@ merged.
 `README.md`, `CHANGELOG.md`.
 **Breaking:** no. `message.open` keeps its name and `gx`; configurations
 load as before. matrix.to links that went to `files.opener` open in mxt,
-`matrix:` anchors to messages are offered, room and user mentions are
-offered when the message has no other link, and Discord message links to
-bridged channels open the room: added behaviour, an `### Added` line
-that says what no longer goes to the opener and what still does.
+`matrix:` anchors to messages are offered, room mentions are offered
+when the message has no other link (user mentions never), and Discord
+message links to bridged channels open the room: added behaviour, an
+`### Added` line that says what no longer goes to the opener and what
+still does.
 
 - [ ] `rich.rs`: `RichText::links()` returns what `message.open` offers,
   in message order, each once: the URLs of link spans and the bare URLs
   that are offered, and only when there are none, the offered `url`s of
-  mention spans (design, "Links": mentions as links). `fn offered(url:
-  &str) -> bool`: `is_web_url(url)`, or a `matrix:` URI that
-  `Link::parse` reads as `Link::Matrix`. The offered filter moves here
-  from `open_message`, so that a link that is not offered (a `mailto:`
-  anchor) does not hide the mentions. The doc comment of `links()` says
-  so.
+  room mention spans (`MentionTarget::Room`). User mention spans are
+  skipped, whatever their `url`, so a message whose only target is a
+  user pill offers nothing (design, "Links": mentions as links; question
+  9). `fn offered(url: &str) -> bool`: `is_web_url(url)`, or a `matrix:`
+  URI that `Link::parse` reads as `Link::Matrix`. The offered filter
+  moves here from `open_message`, so that a link that is not offered (a
+  `mailto:` anchor) does not hide the mentions. The doc comment of
+  `links()` says so.
 - [ ] `jumps.rs`: `Sought::Link` (`The linked message is not loaded`,
   `Could not look up the linked message`). `pub(super) enum WaitTarget {
   Event(EventId), Time(Timestamp) }`; `JumpWait { target, then, grace }`;
@@ -788,23 +795,25 @@ that says what no longer goes to the opener and what still does.
     under protocol `discord`; a thread's channel (no room has it);
     `https://discord.com/channels/1/2` (a channel alone).
   - What is offered: a `mailto:` anchor alone is not offered (`Nothing to
-    open`), and neither is a pill whose `url` is
-    `matrix://example.org/u/alice:example.org` (ruma reads it, the core
-    does not); `@alice see https://x.com` (a user pill, text, a bare URL)
-    opens `https://x.com` at once (`OpenUrl`, no picker, no `FindRoom`);
-    a room pill to `matrix:r/mxt:example.org` beside an anchor to
+    open`), and neither is a room pill whose `url` is
+    `matrix://example.org/r/mxt:example.org` (ruma reads it, the core
+    does not); a user pill alone (`@Alice` to
+    `https://matrix.to/#/@alice:example.org`) is not offered either
+    (`Nothing to open`, no `FindRoom`); `@alice see https://x.com` (a
+    user pill, text, a bare URL) opens `https://x.com` at once
+    (`OpenUrl`, no picker, no `FindRoom`); a room pill to
+    `matrix:r/mxt:example.org` beside an anchor to
     `matrix:roomid/b:example.org/e/event:example.org` (a link to an
     event) opens the event's room, with no picker; that event anchor
     beside a web link opens the picker with both, in message order; two
-    pills alone (`#mxt` to `https://matrix.to/#/#mxt:example.org`, then
-    `@Alice` to `https://matrix.to/#/@alice:example.org`) open the
-    picker with their `url`s in message order; a pill beside a `mailto:`
-    anchor is offered alone (`FindRoom`).
+    room pills alone (`#mxt` to `https://matrix.to/#/#mxt:example.org`,
+    then `#other` to `https://matrix.to/#/#other:example.org`) open the
+    picker with their `url`s in message order; a room pill (`#mxt`) and
+    a user pill (`@Alice`) open the room alone (`FindRoom`, no picker); a
+    room pill beside a `mailto:` anchor is offered alone (`FindRoom`).
   - `app/tests/files.rs`: `gx_without_a_link_or_an_attachment_has_nothing_to_open`
-    keeps its first part (no open room, no item under the cursor, a
-    redacted message: `Nothing to open`); its text message with a user
-    pill becomes plain text (`hi Alice`), still `Nothing to open`, and
-    the pill alone moves to `links.rs` as the user link test below.
+    keeps its user-pill message unchanged, as J3a leaves it: still
+    `Nothing to open`, since a user mention is never offered.
   - A room pill to a listed room that is not open
     (`https://matrix.to/#/!b:example.org?via=example.org`) sends
     `SubscribeTimeline` of `!b:example.org`, and no `OpenUrl` or
@@ -840,11 +849,11 @@ that says what no longer goes to the opener and what still does.
     `Carol` asks `Join Carol? (y/n)` and `y` sends `Join { target:
     "!c:example.org" }`; a room pill to a room ID not listed asks with
     the room ID; a `NotJoined` after a key asks nothing; `:join` of the
-    same link sends `Join` at once (no question). A user pill (`@Alice`,
-    `https://matrix.to/#/@alice:example.org`) sends `FindRoom` with
-    `Looking up @alice:example.org…`; `NoDirectMessage` asks `Create a
-    direct message with @alice:example.org? (y/n)` and `y` sends
-    `CreateDm`.
+    same link sends `Join` at once (no question). A bare matrix.to user
+    URL in plain text (`https://matrix.to/#/@alice:example.org`, not a
+    pill) sends `FindRoom` with `Looking up @alice:example.org…`;
+    `NoDirectMessage` asks `Create a direct message with
+    @alice:example.org? (y/n)` and `y` sends `CreateDm`.
   - Discord: a link to the channel of a listed room (`bridged` with
     `discordgo`, the guild and the channel) opens it and paginates; so
     does a room whose channel has the network `*81384788765712384` (the
@@ -875,11 +884,13 @@ that says what no longer goes to the opener and what still does.
     Discord links in mxt (see [Links](#links)), or download and open the
     attachment"). A new `### Links` after the `timeline` paragraphs: what
     `gx` opens in mxt (matrix.to links and `matrix:` URIs to rooms, users
-    and messages; room and user mentions when the message has no other
-    link, so `@alice see https://x.com` opens the link; Discord message
-    links whose channel is bridged here by mautrix-discord), the question
-    `Join <room>? (y/n)` before joining (only `y` joins; `:join` never
-    asks), a user link as `:join @user` with the question before
+    and messages; room mentions when the message has no other link, so
+    `#general see https://x.com` opens the link; never user mentions, so
+    `@alice` alone has nothing to open and `@alice see https://x.com`
+    opens the link; Discord message links whose channel is bridged here by
+    mautrix-discord), the question `Join <room>? (y/n)` before joining
+    (only `y` joins; `:join` never asks), a link to a user (a matrix.to
+    URL written out, not a pill) as `:join @user` with the question before
     accepting an invite or creating a room, the loading, `The linked
     message is not loaded` and `Could not look up the linked message: …`,
     that each such open is one jump, what goes to `files.opener`
@@ -892,8 +903,8 @@ that says what no longer goes to the opener and what still does.
     link asks before it joins.
   - `docs/configuration.md`, the Actions table: `message.open` (links to
     Matrix rooms, users and messages and to bridged Discord messages
-    open in mxt, and so do room and user mentions in a message without
-    another link; other `http://` and `https://` links with
+    open in mxt, and so do room mentions in a message without another
+    link, never user mentions; other `http://` and `https://` links with
     `files.opener`; `matrix:` links mxt reads are offered too);
     `jump.back`'s list of jumps adds a link opened in mxt.
   - `README.md`, Features: "`gx` opens Matrix links and links to bridged
@@ -905,10 +916,11 @@ that says what no longer goes to the opener and what still does.
   cursor on the linked message after loading older messages (`The linked
   message is not loaded` when the room's start comes first); for a room
   you are not in, mxt asks `Join <room>? (y/n)`, and only `y` joins; a
-  link to a user opens your direct message with them, asking before it
-  accepts their invite or creates one. A message whose only targets are
-  room or user mentions (`#general`, `@alice`) opens them the same way; a
-  mention beside a link leaves `gx` opening the link at once. Links to
+  link to a user written out as a URL opens your direct message with
+  them, asking before it accepts their invite or creates one. A message
+  whose only targets are room mentions (`#general`) opens them the same
+  way, and a room mention beside a link leaves `gx` opening the link at
+  once; user mentions (`@alice`) never open anything. Links to
   Discord messages (`https://discord.com/channels/<guild>/<channel>/<message>`,
   also `discordapp.com`, `ptb.`, `canary.` and `@me`) open the room that
   mautrix-discord bridges that channel to and find the message by its
@@ -1041,10 +1053,19 @@ answer if it differs.
    (pills), anchors to matrix.to links or `matrix:` URIs that mxt shows
    as mentions (Element turns pasted permalinks into them, mautrix-discord
    sends Discord's channel and user mentions as them). `gx` offers them:
-   (a) only when the message has no other link (chosen): `@alice see
+   (a) only when the message has no other link: `@alice see
    https://x.com` still opens x.com at once, as today, and `see
    #general` or `@alice` alone opens that room or the direct message,
    with the picker when there are several; (b) always, in message order:
    a mention beside a link then opens the picker, which is common in
    bridged rooms; (c) never: only room and user links written out as
-   URLs open in mxt. Recommendation: (a).
+   URLs open in mxt. Recommendation: (a). Decided by the supervisor
+   (2026-12-06, 15:05): (a) for room mentions, and user mentions never
+   count. A user mention is not a place to go (Element's user pill opens
+   the user's info), and bridged Discord replies often carry a mention
+   of the person replied to, so `gx` must not start the direct-message
+   path from it: `@alice` alone says `Nothing to open`, as today, and
+   `:join @user` stays the way to open a direct message. A matrix.to user
+   URL written out in the text (not a pill) keeps J3's rule and opens the
+   direct message (bare `matrix:` text is not detected, question 7). The
+   design and J3a/J3c follow.
