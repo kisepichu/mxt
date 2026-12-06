@@ -457,13 +457,12 @@ async fn lookup(
     for room in direct {
         match step_one(room.get_member_no_sync(user).await?.as_ref()) {
             StepOne::Left => {}
-            StepOne::Stays => still_there.push((true, room)),
-            StepOne::Invited => still_there.push((false, room)),
+            kept => still_there.push((kept, room)),
         }
     }
     let first = still_there
         .into_iter()
-        .max_by_key(|(not_invited, room)| (*not_invited, room.latest_event_timestamp()))
+        .max_by_key(|(kept, room)| (*kept, room.latest_event_timestamp()))
         .map(|(_, room)| room);
     if let Some(found) = found(first, 1) {
         return Ok(Some(found));
@@ -524,16 +523,18 @@ fn latest(rooms: Vec<Room>) -> Option<Room> {
 }
 
 /// What step 1 makes of the store's member event of the person in a direct
-/// message.
+/// message. The order is step 1's preference, least preferred first, so
+/// that the greatest of the rooms that stay wins: `Stays` over `Invited`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum StepOne {
     /// Left or banned: the room is passed over.
     Left,
-    /// Joined, or no member event (members are lazy-loaded): the room
-    /// stays.
-    Stays,
     /// Invited and not joined: the room stays, after those that stay
     /// otherwise.
     Invited,
+    /// Joined, or no member event (members are lazy-loaded): the room
+    /// stays.
+    Stays,
 }
 
 fn step_one(member: Option<&RoomMember>) -> StepOne {
