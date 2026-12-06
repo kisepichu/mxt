@@ -7,10 +7,12 @@
 K3). K2: `:leave` (action `room.leave`) leaves the room under the room
 list's cursor, or the open room, after `Leave <room>? (y/n)`. K3: the
 direct message lookup keeps a room in `m.direct` whose other person was
-invited and never joined, and the status line says `<user> has not
-joined this room (invited <date>)` when `:join @user` opens one, with
-`:leave` then `:join @user` as the way to a new direct message (the
-supervisor's recommendation (c2); question K-1 keeps (c1) open). K4:
+invited and never joined, after the rooms where they joined, and
+whenever such a room opens, by `:join @user`, from the room list or by
+any other path, the status line says `<user> has not joined this room
+(invited <date>)`, with `:leave` then `:join @user` as the way to a new
+direct message (the supervisor's decision (c2), widened on 2026-12-06
+at 19:50). K4:
 link previews that a message carries (`com.beeper.linkpreviews`, which
 mautrix-discord fills from Discord's link embeds, and MSC4095's
 `m.url_previews`) show under the message, dim, with their images as
@@ -22,11 +24,14 @@ the homeserver's `preview_url`.
 command, `Confirm::Leave` and `MatrixEffect::Leave { room }`, which the
 adapter runs with `Room::leave`; success is seen as the room list's
 `Msg::RoomRemoved`, which says `Left <room>` for the room the core noted
-at `y`; failure is `EffectFailed`. K3 (slot a) gives `Msg::Joined` an
-`invitee: Option<Invitee>`, set by the adapter's step 1 when the store
-has the target as invited, with the invite's local date formatted with
-jiff, which `mxt-matrix` then depends on; the core turns it into the
-status. K4 is three tasks. K4a (slot b) adds the core's `LinkPreview`
+at `y`; failure is `EffectFailed`. K3 (slot a) gives `RoomSummary` an
+`invitee: Option<Invitee>`, which the room list task fills from the
+store (the room's one `m.direct` target, its membership `invite`, the
+invite's local date formatted with jiff, which `mxt-matrix` then
+depends on) and reads again as the membership changes; the core's
+`open_at`, which every opening goes through, turns it into the status,
+and the adapter's step 1 puts invited-only rooms last. `Msg::Joined`
+does not change. K4 is three tasks. K4a (slot b) adds the core's `LinkPreview`
 and `LinkImage`, with `host()`, `view_text()` and the shared
 `timeline::one_line`. K4b (slot a) reads the previews from the raw event
 in a new `mxt-matrix` module, adds `TimelineItem::link_previews`, keys
@@ -43,7 +48,8 @@ writes the user documentation.
 `EventTimelineItem::original_json` and `latest_edit_json`,
 `MediaSource::Encrypted`), ruma 0.17.2 / ruma-common 0.20.2 /
 ruma-events 0.35.2 (`Raw::get_field`, `EncryptedFile`, `MxcUri`), jiff
-1.0.1 (`TimeZone::system`, `fmt::strtime`), serde_json; matrix-sdk's
+1.0.1 (`TimeZone::system`, `Timestamp::to_zoned_datetime`,
+`fmt::strtime`), serde_json; matrix-sdk's
 `MatrixMockServer` (`mock_room_leave`, `mock_sync`, the media mocks of
 `adapter/tests/previews.rs`) and matrix-sdk-test's `EventFactory`
 (`member(..).invited(..)`, `direct()`) for tests; mautrix-discord at
@@ -58,10 +64,11 @@ at `840a96c`, read only (the design cites the lines).
   "Matrix adapter" ("Leaving a room"), "Modes" (`CONFIRM`), "Commands"
   (the table, the argument rules, the `:leave` paragraph), "Action
   registry" (`room.leave`), "Testing", "Risks" ("Leaving a room"); K3
-  "Crates and the dependency rule" (jiff for `mxt-matrix`), "Joining
-  rooms and direct messages" (`Msg::Joined`, step 1, "Direct messages
-  the other person never joined"), "Testing", "Risks" ("Finding an
-  existing direct message"); K4a "Domain model" (`TimelineItem`),
+  "Crates and the dependency rule" (jiff for `mxt-matrix`), "Domain
+  model" (`RoomSummary`), "Matrix adapter" ("Room summaries"), "Joining
+  rooms and direct messages" (step 1, the status after `Already`,
+  "Direct messages the other person never joined"), "Testing", "Risks"
+  ("Finding an existing direct message"); K4a "Domain model" (`TimelineItem`),
   "Terminal adapter and the composer" ("Link previews in the message
   view"), "Timeline" ("Link previews"); K4b "Domain model", "Matrix
   adapter" ("Link previews"), "Files and images" ("Link previews",
@@ -87,9 +94,9 @@ at `840a96c`, read only (the design cites the lines).
   off (the design's "Link previews" in "Matrix adapter" says why).
 - Each task is its own pull request and adds its own `CHANGELOG.md`
   lines (K4a and K4b have none: nothing a user sees changes until K4c),
-  in Keep a Changelog's section order, under `## [Unreleased]`: the one
-  above `## [0.1.8]` once 0.1.8 is cut from `main` (it is being released
-  from `8e095f5`). Each updates the user documentation (`docs/keys.md`,
+  in Keep a Changelog's section order, under the `## [Unreleased]` above
+  `## [0.1.8]` (0.1.8 is released, `main` `60389e5`). Each updates the
+  user documentation (`docs/keys.md`,
   `docs/configuration.md`, `docs/terminal.md`, `README.md`) it changes.
   No release tag: merging is the orchestrator's, and no release is cut
   between K4b and K4c.
@@ -102,14 +109,18 @@ at `840a96c`, read only (the design cites the lines).
   `:help`).
 - Nothing logs a preview's URL or text, a room name or a user ID:
   failures keep the adapters' brief texts (`Leaving the room failed:
-  <reason>`), and a failed preview fetch logs its item at `debug`.
+  <reason>`), and a failed preview fetch logs its item at `debug`. The
+  SDK logs a refused leave itself, `Failed to leave the room` at `error`
+  in a span with the room ID (design, "Leaving a room"); a check that the
+  log has no errors allows that line after a leave.
 - Breaking changes (`docs/releasing.md`): none of the five tasks is
   breaking, each for the reason in its task. None renames or removes a
   configuration key, keymap table, action or command, none makes a
   configuration stop loading or gives a name another meaning, and none
   moves stored data. K2 adds an action and a command, K3 a status line,
-  K4 a key (default `"on"`) and what it shows: `### Added` lines. The
-  next release stays a patch release (0.1.9).
+  K4 a key (default `"on"`) and what it shows: `### Added` lines; K3's
+  preference in step 1 is a `### Changed` line. The next release stays
+  a patch release (0.1.9).
 
 ## Order and slots
 
@@ -124,7 +135,7 @@ flowchart LR
 | Task | Slot | Crates | Runs in parallel with |
 |---|---|---|---|
 | K2: `:leave` | a | `mxt-core`, `mxt-matrix` | K4a |
-| K3: the never-joined note | a | `mxt-core`, `mxt-matrix` | K4a |
+| K3: the never-joined note | a | `mxt-core`, `mxt-matrix` (and `mxt-tui`'s tests) | K4a |
 | K4b: previews read, `PreviewRef` | a | `mxt-core`, `mxt-matrix`, `mxt-tui`, `mxt` | nothing |
 | K4a: link preview types | b | `mxt-core` | K2, K3 |
 | K4c: link previews drawn | b | `mxt-core`, `mxt-tui` | nothing |
@@ -134,18 +145,20 @@ flowchart LR
   on nothing, and takes K4c once K4b is merged.
 - Why the slots: K2 adds a `MatrixEffect` variant, which the adapter's
   `run_effects` matches exhaustively, so it needs slot a; K3 changes
-  `join.rs` and `Msg::Joined`, which `mxt-matrix` builds. K4b changes
+  `RoomSummary`, which `mxt-matrix` builds, and the adapter's `rooms.rs`
+  and `join.rs`. K4b changes
   `TimelineItem`, the preview messages and effects and the configuration,
   which `mxt-matrix`, `mxt-tui` and `mxt` construct or match. K4a adds
   new core types alone, and K4c changes `ViewContent` and the tui's
   drawing, which only the core and the tui adapter touch.
 - Mechanical overlaps, which the second to merge resolves by merging
-  `main` and keeping both: `app.rs` (K2, K3, K4b, K4c), `effect.rs` (K2,
-  K4b, K4c), `msg.rs` (K3, K4b), core `timeline.rs` (K4a, K4b),
-  `app/timeline.rs` (K4a, K4c), `adapter.rs` and `adapter/tests.rs` (K2,
-  K4b), `adapter/tests/join.rs` (K3), tui `timeline_view.rs`,
-  `previews.rs` and `view.rs` (K4b, K4c), `docs/keys.md` (K2, K3, K4c),
-  `docs/configuration.md` (K2, K4c) and `CHANGELOG.md` (K2, K3, K4c).
+  `main` and keeping both: `app.rs` (K2, K4b, K4c), `app/rooms.rs` and
+  `app/tests/room_actions.rs` (K2, K3), `effect.rs` (K2, K4b, K4c), core
+  `timeline.rs` (K4a, K4b), `app/timeline.rs` (K4a, K4c), `adapter.rs`
+  and `adapter/tests.rs` (K2, K4b), tui `timeline_view.rs` and
+  `previews.rs` (K4b, K4c), tui `view.rs` (K3's test summaries, K4b,
+  K4c), `docs/keys.md` (K2, K3, K4c), `docs/configuration.md` (K2, K4c)
+  and `CHANGELOG.md` (K2, K3, K4c).
 
 ## Task K2: `:leave`
 
@@ -183,8 +196,13 @@ loads as before, and no name changes meaning. `### Added`.
     acts on), `Confirm::Leave` with the room's ID and `name.to_string()`;
     without one the status `No room` as an error, as `set_mute` does.
     `target_room`'s doc comment names `room.leave`.
-  - `leave(&mut self, room, name, effects)`: the status `Leaving
-    <name>…`, `self.leaving = Some(room.clone())`, and
+  - `leave(&mut self, room, name, effects)`: when the room list no
+    longer has `room` (`self.rooms.get(&room)` is `None`: removed while
+    the question was shown), the status `No room` as an error, nothing
+    sent and `leaving` unchanged (design, the `:leave` paragraph: the
+    SDK's leave of a room already left sends nothing and answers
+    success, so no removal would end the note); otherwise the status
+    `Leaving <name>…`, `self.leaving = Some(room.clone())`, and
     `MatrixEffect::Leave { room }`.
   - `remove_room`: when the removed room is `self.leaving`, take it and,
     after the open room's reset, set the status `Left <name>` as info,
@@ -213,6 +231,9 @@ loads as before, and no name changes meaning. `### Added`.
     `EffectFailed { error: "Leaving the room failed: the request failed"
     }` shows that error, and a later removal of that room says `Left
     <room>`.
+  - `Leave <room>? (y/n)` asked with the room list's cursor on a room
+    that is not open, then that room's `RoomRemoved` (a kick, or a leave
+    in another client), then `y`: `No room` as an error and no effect.
   - `command.rs`: `parse_command("leave")` is `Ok(Some(Action::
     RoomLeave))`; the completion test's list gains `:leave` after
     `:join`. `action.rs`: `Action::from_spec("room.leave", &[])` is
@@ -223,8 +244,10 @@ loads as before, and no name changes meaning. `### Added`.
   - `Leave` sends one `POST …/rooms/{room}/leave` (`mock_room_leave()
     .ok(room)` with `.expect(1)`), the room's state is then `Left`, the
     client's `room_info_notable_update_receiver` (subscribed before)
-    gets an update for the room, and nothing reaches the core (the
-    `Core` harness's `try_recv` is empty after the request).
+    gets an update for the room, and nothing reaches the core: the
+    `Core` harness only waits (`receive`), so the test adds a small
+    helper over `from_adapter.try_recv()`, which finds the channel empty
+    after the request.
   - A 403 `M_FORBIDDEN` (`.forbidden()`) leaves the room `Left` with no
     `EffectFailed` (the SDK takes it as left).
   - A 500 `M_UNKNOWN` (`ok_with_template`-style
@@ -246,7 +269,9 @@ loads as before, and no name changes meaning. `### Added`.
     finds the room. A bridge may remove a room you leave
     (mautrix-discord does for a direct message, and for a channel no
     Matrix user is left in). You can join a room you left again with
-    `:join` and its alias or room ID, unless nobody is left in it." The
+    `:join` if it is public, or once you are invited again, which a
+    private room and most direct messages need; a room that nobody is
+    left in may not be joinable at all." The
     paragraph under the table: `:leave` takes no argument, and acts, like
     `:mute`, on the room under the room list's cursor when the room list
     has focus. The Modes table's `CONFIRM` row adds "`:leave` before it
@@ -260,97 +285,184 @@ loads as before, and no name changes meaning. `### Added`.
   key) leaves the room under the room list's cursor, or the open room,
   after `Leave <room>? (y/n)`; the room goes from the room list. In a
   direct message the other person stays. A bridge may remove a room you
-  leave, and a room nobody is left in cannot be joined again."
+  leave. A room you left can be joined again with `:join` if it is
+  public, or once you are invited again; a room nobody is left in may
+  not be joinable at all."
+- [ ] The pull request says that a real leave was not exercised on
+  Beeper's server: the adapter tests against the mock homeserver cover
+  the leave, and the account check only answers `n` (the supervisor's
+  decision of 2026-12-06 19:50).
 
-## Task K3: The direct message lookup notes a person who never joined
+## Task K3: The never-joined note on a direct message
 
 The supervisor's K1 found why the owner's `:join @<bridge bot>` opened
 an old direct message: step 1 keeps a room in `m.direct` whose target is
-only invited. Decided as (c2), pending question K-1.
+only invited. Decided as (c2), widened by the supervisor on 2026-12-06
+at 19:50: keep reusing such a room, prefer one where the person joined,
+and say so whenever such a room opens, by any path, the room list
+included; no threshold and no extra request.
 
-**Slot a. Crates:** `mxt-core`, `mxt-matrix`. Second in slot a, after
-K2.
+**Slot a. Crates:** `mxt-core`, `mxt-matrix`, and `mxt-tui`'s tests
+(their `RoomSummary`s). Second in slot a, after K2.
 **Files:** `crates/mxt-matrix/Cargo.toml`, `Cargo.lock`,
-`crates/mxt-matrix/src/join.rs`, `adapter/tests/join.rs`;
-`crates/mxt-core/src/msg.rs`, `app.rs`, `app/join.rs`,
-`app/tests/join.rs`, `app/tests/links.rs` and the other core tests that
-build `Msg::Joined`; `docs/keys.md`, `CHANGELOG.md`.
-**Breaking:** no. `:join` opens the rooms it opened before; one status
-line is new, and `Msg::Joined` is internal. `### Added`.
+`crates/mxt-matrix/src/rooms.rs`, `join.rs`, `adapter/tests/join.rs`;
+`crates/mxt-core/src/room.rs`, `rooms.rs` (its tests' summaries),
+`app/rooms.rs`, `app/join.rs` (a doc comment), `app/tests.rs`,
+`app/tests/join.rs`, `app/tests/links.rs`, `app/tests/jumps.rs`,
+`app/tests/room_actions.rs`; `crates/mxt-tui/src/composer.rs` and
+`view.rs` (their tests' summaries); `docs/keys.md`, `CHANGELOG.md`.
+**Breaking:** no. One status line is new, and among step 1's rooms
+`:join @user` prefers one where the person joined, which is a room it
+found before; no configuration key, name or stored data changes, and
+`RoomSummary` is internal. `### Added` and `### Changed`.
+
+Why the note rides on the summary and not on `Msg::Joined` (design,
+"Direct messages the other person never joined"): it must show
+whichever way the room opens, and only the room list task sees every
+room; the core already keeps each listed room's summary, so `open_at`
+reads it without a request, a message or a wait. `Msg::Joined` then
+needs no `invitee` at all, so no state appears that the types would
+allow without meaning (an `invitee` meaningful only with `Already`),
+and neither an `Already(Option<…>)` variant nor the `JoinedHow` churn
+it would bring is needed.
 
 - [ ] `crates/mxt-matrix/Cargo.toml`: `jiff.workspace = true`, with a
-  comment: the local date of an invite in `:join`'s status, in the zone
-  `mxt-tui` dates the timeline in. Commit the `Cargo.lock` that the first
-  build writes (only `"jiff"` in `mxt-matrix`'s dependencies).
-- [ ] `msg.rs`: `pub struct Invitee { pub user: UserId, pub invited:
-  Option<String> }`, documented (design, "Direct messages the other
-  person never joined"): the other person of the direct message found,
-  whom the store has as invited there, and the local date of the invite
-  (`%Y-%m-%d`), `None` without its time. `Msg::Joined` gains `invitee:
-  Option<Invitee>`, documented: only with `Already`. Every `Msg::Joined`
-  in the core and the adapter gets `invitee: None` where it has none.
+  comment: the local date of the invite in a room summary's never-joined
+  note, in the zone `mxt-tui` dates the timeline in. Commit the
+  `Cargo.lock` that the first build writes (only `"jiff"` in
+  `mxt-matrix`'s dependencies).
+- [ ] Core `room.rs`: `pub struct Invitee { pub user: UserId, pub
+  invited: Option<String> }` (`Clone, Debug, PartialEq, Eq`), documented
+  (design, "Direct messages the other person never joined"): the other
+  person of a direct message, the room's one `m.direct` target, whom the
+  store has as invited and who has not joined, and the local date of the
+  invite (`%Y-%m-%d`), `None` without its time. `RoomSummary::invitee:
+  Option<Invitee>`, documented: `None` for every other room; opening the
+  room says it. Every `RoomSummary { … }` in the core's and the tui's
+  tests gets `invitee: None`.
+- [ ] Core `app/rooms.rs`:
+  - `fn never_joined(invitee: &Invitee) -> String`: `<user> has not
+    joined this room (invited <date>)`, or `<user> has not joined this
+    room` without `invited`.
+  - `open_at`: after the focus, when the room switched or `switch` is
+    `RoomSwitch::Recorded`, and the room's summary has an `invitee`, the
+    status `never_joined(..)` as info. Its doc comment says so: every
+    opening, also of the open room by an action or an answer, but not a
+    move of the jump list inside the open room.
+  - `upsert_room`: when the summary is the open room's, the stored
+    summary has an `invitee` and the new one has none, and the status
+    line shows `never_joined` of the stored one, the status is hidden
+    (`status_shown = false`, as `open_joined` hides `Joining…`). Its doc
+    comment says so.
+- [ ] Core `app/join.rs`: `open_joined`'s doc comment says that after
+  `Already` the note `open_at` sets stays (it is not `Joining…`,
+  `Creating a direct message…` or `Looking up …`, so it is not hidden),
+  and that `Joined` and `Created` replace it with their status. No code
+  change: `Msg::Joined` and `JoinedHow` stay as they are.
+- [ ] `mxt-matrix/src/rooms.rs`:
+  - `RoomFacts::invitee: Option<Invitee>`, which `summary` copies, so a
+    change of it sends `RoomUpserted` as any change of the facts does;
+    the tests' `facts()` gets `invitee: None`.
+  - `dm_partner_name` becomes `direct_target(room) ->
+    Result<Option<(OwnedUserId, Option<RoomMember>)>, Error>`: the
+    room's one `m.direct` target when it is a user (as
+    `Client::get_dm_rooms` requires one), with their member from the
+    store (`get_member_no_sync`, read once, no request). `room_facts`
+    calls it for every room: the member's display name for
+    `dm_partner_name` where that was read before (a direct message
+    without a bridged partner), and `invitee` when the member's
+    `membership()` is `MembershipState::Invite`, with `invited:
+    member.event().origin_server_ts()` through `date_in`.
+  - `Rooms` keeps `zone: TimeZone` (`TimeZone::system()` in
+    `Rooms::new`, as the tui's timeline keeps its zone), which `refresh`
+    passes to `room_facts`.
+  - `fn date_in(ts: MilliSecondsSinceUnixEpoch, zone: &TimeZone) ->
+    Option<String>`: `jiff::Timestamp::from_millisecond` of the
+    timestamp, `Timestamp::to_zoned_datetime(zone.clone())` (jiff
+    `timestamp.rs:1323`, as `crates/mxt-tui/src/timeline_view.rs:811`
+    calls it), `strtime::format("%Y-%m-%d", …)`; `None` when the time
+    does not convert. Its doc comment names the design's reason for
+    formatting in the adapter.
 - [ ] `join.rs`:
-  - `has_left` becomes `fn step_one(member: Option<RoomMember>) ->
-    StepOne` over `enum StepOne { Left, Stays, Invited(Option<String>)
-    }`: left or banned, no member event or joined, or invited with the
-    local date of `member.event().origin_server_ts()`. `lookup`'s step 1
-    reads each candidate's member once (`get_member_no_sync`), drops
-    `Left`, and keeps the latest room with what `step_one` said; `Found`
-    gains `invitee: Option<Invitee>`, set from `Invited` with the
-    target's user ID, `None` for steps 2 to 4.
-  - `direct_message` answers `Already` with the found room's `invitee`,
-    for `Join`, `Find` and `Create` alike.
-  - `fn local_date(ts: MilliSecondsSinceUnixEpoch) -> Option<String>`:
-    `date_in(ts, &TimeZone::system())`; `fn date_in(ts, zone:
-    &TimeZone) -> Option<String>`: `jiff::Timestamp::from_millisecond`,
-    `to_zoned(zone.clone())`, `strtime::format("%Y-%m-%d", …)`, `None`
-    when the time does not convert. Doc comments name the design's
-    reason for formatting here.
+  - `has_left` becomes `fn step_one(member: Option<&RoomMember>) ->
+    StepOne` over `enum StepOne { Left, Stays, Invited }`: left or
+    banned; joined or no member event; invited. `lookup`'s step 1 reads
+    each candidate's member once (`get_member_no_sync`), drops `Left`,
+    and takes the room with the greatest `(step_one != Invited,
+    latest_event_timestamp())`, so a room where the person joined, or
+    whose member event the store lacks, wins over an invited-only one,
+    and the latest activity decides within each; `latest` stays for
+    step 4. The comment over step 1 says so.
+  - No date and no `Invitee` here: the answer stays `Joined { how:
+    Already }`.
   - The lookup's `info!` lines stay as they are, with no IDs.
-- [ ] Core: `app.rs` passes `invitee` from `Msg::Joined` to `joined`;
-  `app/join.rs`: `JoinWait::Room` gains `invitee: Option<Invitee>`;
-  `open_joined` with `Already` and an invitee sets the status `<user>
-  has not joined this room (invited <date>)`, or `<user> has not joined
-  this room` without a date, as info, instead of clearing the waiting
-  status; its doc comment says so.
-- [ ] Tests, adapter (`adapter/tests/join.rs`):
-  - `a_room_in_m_direct_whose_person_is_only_invited_is_opened_with_a_note`:
+- [ ] Tests, adapter:
+  - `adapter/tests/join.rs`:
+    `a_room_in_m_direct_whose_person_is_only_invited_is_opened`:
     `!dm:example.org` joined by the user alone, the bot's member event
-    `EventFactory::new().member(ME).invited(BOT).server_ts(ts)`, and
-    `m.direct` for the bot (as `a_room_in_m_direct_that_the_user_left_is_skipped`
-    builds it); `adapter.creates_nothing()`. `Join(BOT)`, `FindRoom` of
-    `matrix:u/bot:example.org` and `CreateDm(BOT)` each answer `Joined
-    { how: Already, invitee: Some(Invitee { user: BOT, invited:
-    local_date(ts) }) }`.
-  - `a_room_in_m_direct_is_opened` expects `invitee: None` (Bob joined).
+    `EventFactory::new().member(ME).invited(BOT)` and `m.direct` for the
+    bot (as `a_room_in_m_direct_that_the_user_left_is_skipped` builds
+    it); `adapter.creates_nothing()`. `Join(BOT)`, `FindRoom` of
+    `matrix:u/bot:example.org` and `CreateDm(BOT)` each answer `Joined {
+    how: Already }` with `!dm`.
+    `a_room_where_the_person_joined_wins_over_a_newer_invited_only_one`:
+    `!old:example.org` with Bob joined and an older message, and
+    `!new:example.org` with Bob only invited and a newer message, both in
+    `m.direct` for Bob: `Join(BOB)` answers `!old`.
+  - `rooms.rs`, the room list task against `MatrixMockServer` (run as
+    `a_change_of_the_push_rules_sends_the_changed_rooms_mode_alone` runs
+    it): `!dm:example.org` with `m.direct` for the bot and the bot's
+    invite at a known `server_ts`: its `RoomUpserted` has `invitee:
+    Some(Invitee { user: BOT, invited: date_in(ts, &TimeZone::system())
+    })`; then a sync of the bot's join (`EventFactory::new().member(BOT)`)
+    and `responses.send` of `!dm`: the next `RoomUpserted` of `!dm` has
+    `invitee: None`. A direct message whose target joined, and one
+    without the target's member event (the lazy-loading limit), have
+    `invitee: None`.
   - `date_in`: a time at 2026-03-01 22:00 UTC gives `2026-03-01` in UTC
     and `2026-03-02` in a fixed +09:00 zone (`TimeZone::fixed`).
-  - Should the decision be (c1) instead, the first test expects
-    `NoDirectMessage` for `Join` and `FindRoom` and a `createRoom` for
-    `CreateDm`, and is renamed `…_is_passed_over`.
-- [ ] Tests, core (`app/tests/join.rs`): `:join @bot:example.org`, then
-  `Joined { how: Already, invitee: Some(Invitee { user:
-  "@bot:example.org", invited: Some("2026-03-01") }) }` for a listed
-  room opens it with `@bot:example.org has not joined this room (invited
-  2026-03-01)`; with `invited: None`, `@bot:example.org has not joined
-  this room`; through a link (`app/tests/links.rs`, a bare matrix.to
-  user URL, `FindRoom` then the same answer) the same status; `invitee:
-  None` keeps today's behaviour (no status after `Already`).
+- [ ] Tests, core, with a summary whose `invitee` is `Some(Invitee {
+  user: "@bot:example.org", invited: Some("2026-03-01") })`:
+  - `app/tests/join.rs`: `:join @bot:example.org`, then `Joined { how:
+    Already }` for that listed room opens it with `@bot:example.org has
+    not joined this room (invited 2026-03-01)` (`Joining…` gone); with
+    `invited: None`, `@bot:example.org has not joined this room`; the
+    same answer while that room is already open shows the note too;
+    `Created` for such a room shows `Created a direct message`; a room
+    without `invitee` keeps today's behaviour (no status after
+    `Already`).
+  - `app/tests/links.rs`: a bare matrix.to user URL, `FindRoom`, then
+    `Joined { how: Already }` for that room: the same note.
+  - `app/tests/room_actions.rs`: `<CR>` on that room in the room list
+    opens it with the note, and `<CR>` on it again while it is open
+    says it again; then, with the note still shown, `RoomUpserted` of
+    the room without `invitee` (the person joined) hides the status
+    (`App::status()` is `None`), and opening another room and that room
+    again shows no note; a `RoomUpserted` of another room leaves a shown
+    note.
+  - `app/tests/jumps.rs`: in that room, with a jump recorded inside it
+    as the jump list tests record one, `<C-o>` back to it sets no note.
 - [ ] Docs: `docs/keys.md`, "Joining rooms and direct messages": step 1
   reads "a room in your direct messages (`m.direct`) that they have not
-  left (also one they were invited to and never joined, see below), or
-  one this run of mxt created with them"; after the paragraph on the
-  question: "If the direct message that opens is one they were invited
-  to and never joined, the status line says `<user> has not joined this
-  room (invited <date>)`. That can be an old room with a bridge's bot
-  from before the bridge was set up again. To get a new direct message
-  instead, `:leave` the room and run `:join @name:server` again, which
-  then asks `Create a direct message with <user>? (y/n)`."
-- [ ] CHANGELOG `### Added`: "`:join @name:server`, and `gx` on a link
-  to a user, say `<user> has not joined this room (invited <date>)` when
-  the direct message they open is one the person was invited to and
-  never joined, such as an old room with the bot of a bridge that was
-  set up again; `:leave` it and `:join` again to create a new one."
+  left, or one this run of mxt created with them; one they have joined
+  comes before one they were only invited to (see below)"; after the
+  paragraph on the question: "When a direct message opens, from the room
+  list, with `:join` or in any other way, and the other person was
+  invited to it and has not joined, the status line says `<user> has
+  not joined this room (invited <date>)`. That can be an old room with a
+  bridge's bot from before the bridge was set up again. To get a new
+  direct message instead, `:leave` the room and run `:join
+  @name:server` again, which then asks `Create a direct message with
+  <user>? (y/n)` when it finds no other room."
+- [ ] CHANGELOG `### Added`: "Opening a direct message whose other
+  person was invited and has not joined, from the room list, with
+  `:join @name:server`, a link or any other way, says `<user> has not
+  joined this room (invited <date>)`, such as an old room with the bot
+  of a bridge that was set up again; `:leave` it and `:join
+  @name:server` again to create a new one." `### Changed`: "`:join
+  @name:server` opens a direct message the person joined before one
+  they were only invited to, even when the latter was active more
+  recently."
 
 ## Task K4a: Link preview types in the core
 
@@ -367,7 +479,8 @@ line is new, and `Msg::Joined` is internal. `### Added`.
   `LinkImage::url` the `mxc://` URI).
 - [ ] `LinkPreview::host(&self) -> &str`, borrowed from `url`: after an
   `http://` or `https://` scheme (any case), the text up to the first
-  `/`, `?` or `#`, after its last `@`, and without a `:port` (a host in
+  `/`, `\`, `?` or `#` (browsers end such a host at a `\` too), after
+  its last `@`, and without a `:port` (a host in
   `[…]` keeps its brackets and loses only a port after them); an empty
   host, or any other URL, gives the whole `url`. Documented with the
   design's example.
@@ -383,7 +496,8 @@ line is new, and `Msg::Joined` is internal. `### Added`.
 - [ ] Tests (`timeline.rs`): `host` of
   `https://user@www.example.org:8443/a?b#c` (`www.example.org`),
   `HTTP://Example.org` (`Example.org`), `https://example.org?x`,
-  `https://example.org#x`, `https://[2001:db8::1]:8443/` (`[2001:db8::1]`),
+  `https://example.org#x`, `https://evil.example\@good.example/`
+  (`evil.example`), `https://[2001:db8::1]:8443/` (`[2001:db8::1]`),
   `https:///a` and `mailto:a@example.org` and `example.org` (the whole
   URL); `view_text` with all three parts, without a title, without a
   description, with `\t` and U+2028 in the title (spaces), with `\n` and
@@ -461,13 +575,15 @@ messages and effects are internal. CHANGELOG: none (K4c).
   `Matrix::start`'s new `link_previews: bool`, which `run_effects` keeps
   and gives each `Subscription::start`, and the forwarding task its
   conversions. Doc comments cite the design.
-- [ ] `media.rs`: `preview_media(timeline, preview: &PreviewRef)`:
-  `Media` as today; `Link { index, image }` from `link_previews::image`
-  with the event found by `with_event`, `None` when it gives nothing.
-  `fetch_preview(client, timeline, preview)` keeps its path, which an
-  `ImageInfo` without a thumbnail sends to the server's thumbnail (plain)
-  or the decrypted file (encrypted). `fetch_image` and the message
-  view keep `ItemRef` (`preview_media` of `Media`).
+- [ ] `timeline.rs` (adapter, where `preview_media` and `with_event`
+  are, `:507` and `:528`): `preview_media(timeline, preview:
+  &PreviewRef)`: `Media` as today; `Link { index, image }` from
+  `link_previews::image` with the event `with_event` finds for
+  `preview.item`, `None` when it gives nothing. `media.rs`:
+  `fetch_preview(client, timeline, preview: &PreviewRef)` keeps its
+  path, which an `ImageInfo` without a thumbnail sends to the server's
+  thumbnail (plain) or the decrypted file (encrypted). `fetch_image` and
+  the message view keep `ItemRef` (`preview_media` of `Media`).
 - [ ] `adapter.rs`: `FetchPreview { room, preview }`; `fetch_preview`
   answers with `preview` and logs `item = ?preview.item` only.
 - [ ] tui: `previews.rs` keys `kept`, `pending`, `working`, `failed`,
@@ -567,8 +683,11 @@ merged.
 - [ ] Core: `ViewContent::Text { text, matches, previews: Vec<String>,
   reactions }`, documented (design, "Link previews in the message
   view"); `view_message` fills `previews` with `LinkPreview::view_text`
-  of the item's previews in the arm for text (the `content =>` arm),
-  none for an image or a sticker; `view_help` sends none.
+  of the item's previews only when its content is `MessageContent::Text
+  { .. } | Notice(_) | Emote(_)`, matched by name (the `content =>` arm,
+  `app/timeline.rs:498`, also takes files, `Unsupported`, `Redacted` and
+  `Undecryptable`, which get none), and none for an image or a sticker;
+  `view_help` sends none.
 - [ ] `view.rs`: `View::new` appends each preview block after an empty
   line, after the text and before the reaction lines; its doc comment
   says so.
@@ -589,8 +708,10 @@ merged.
   reaction lines; without previews the text as today.
 - [ ] Tests, core (`app/tests.rs`): `message.view` on a text item with
   two previews sends `ViewContent::Text { previews }` with their
-  `view_text`s in order and the search `matches` unchanged; on an image
-  with previews, `ViewContent::Image` as today; `:help` has no previews.
+  `view_text`s in order and the search `matches` unchanged, and so do a
+  notice and an emote; a file item (`MessageContent::File`) with
+  previews sends `previews` empty; on an image with previews,
+  `ViewContent::Image` as today; `:help` has no previews.
 - [ ] Docs:
   - `docs/keys.md`, "The screen": after the images sentence: "A link
     preview that a message carries (Beeper and mautrix bridges send
@@ -631,32 +752,33 @@ for these checks only, `ui.read_receipts = "private"`: K3 opens an old
 bridged direct message and K4 a bridged channel, and a public receipt in
 a bridged room reaches mautrix-discord, which marks the channel read on
 Discord (owner work J's finding); a private one is not passed on.
-Restore it afterwards. Every question about any room but the test room
-is answered `n`, and no room but the test room is left or joined.
+Restore it afterwards. Every question is answered `n`, and no room is
+left or joined. A check that the log has no errors allows the SDK's own
+`Failed to leave the room` line (design, "Leaving a room"), which only a
+leave writes; no check here leaves a room.
 
-After K2, in the test room only:
+After K2, in the real test room only, and nothing leaves (the
+supervisor's decision of 2026-12-06 19:50):
 
-1. First check, in another client, that the test room has another
-   joined member besides the check account (another account of the
-   owner's, or a bot). If it has none, do not leave it: a room whose
-   last member leaves may not be joinable again; report instead. Note
-   the test room's ID.
-2. Open the test room, `:leave`: `Leave <room>? (y/n)`; `n`: nothing
-   changes. In the room list, put the cursor on the test room while
-   another room is open, `:leave`: the question names the test room;
-   `n`.
-3. With the test room open, `:leave`, `y`: `Leaving <room>…`, then
-   `Left <room>`; the room is gone from the list and no room is open.
-4. `:join !<test room ID>`: `Joining…`, then `Joined <room>`, and the
-   room opens with its history. The log has no errors.
+1. Open the test room, `:leave` from the timeline: the status line asks
+   `Leave <room>? (y/n)`, `<room>` the test room's name as the room list
+   shows it; `n`: the question goes, and the room stays listed and open.
+2. Open another room, focus the room list, put its cursor on the test
+   room, `:leave`: the question names the test room, not the open room;
+   `n`: nothing changes, and the other room stays open.
+3. Never answer `y`. The real leave is covered by K2's adapter tests
+   against the mock homeserver; the K2 pull request says that a real
+   leave was not exercised on Beeper's server.
 
 After K3, read-only: `:join @<that bridge bot>` opens the old direct
 message without a question and the status line says `@<bot> has not
 joined this room (invited <date>)`, the date the room was created; if a
-question appears, answer `n`. Do not leave the room (that is the
-owner's choice). `:join` of a person with a direct message in which
-they joined opens it with no such status. The log says `direct message
-lookup: step 1 found a room` and no errors.
+question appears, answer `n`. Open another room, then the old direct
+message from the room list (`<CR>` on it): the same status. Do not
+leave the room (that is the owner's choice). `:join` of a person with a
+direct message in which they joined opens it with no such status, and
+so does `<CR>` on that room in the room list. The log says `direct
+message lookup: step 1 found a room` and no errors.
 
 After K4c, read-only: open a bridged Discord channel with a message
 whose link Discord embedded (an article or a YouTube link; `/https://`
@@ -671,44 +793,35 @@ errors.
 
 ## Questions for the owner
 
-Each is decided as recommended in the design; the tasks follow the
-answer if it differs.
+K-1, whether step 1 keeps a room whose target is only invited, is
+decided: the supervisor chose (c2) on 2026-12-06 and widened the note to
+every opening at 19:50 (Task K3). The others are decided as recommended
+in the design, and the review of pull request #126 agrees with each
+recommendation; the tasks follow the owner's answer if it differs.
 
-1. K-1, the direct message lookup and a target who is invited but never
-   joined (the supervisor's open decision). (c2), written: step 1 keeps
-   such a room, `:join` opens it and says `<user> has not joined this
-   room (invited <date>)`, and `:leave` then `:join` gives a new direct
-   message. (c1): step 1 keeps a room only when the target has joined
-   it, or is invited in a room this session created (a room without
-   the target's member event would stay, as lazy loading leaves many
-   without one). What (c1) changes: K3's adapter drops those rooms in
-   `step_one` instead of noting them, `Msg::Joined` gets no `invitee`
-   and the core no status; the owner's `:join @<bot>` would then go on
-   to steps 2 to 4 and, finding nothing, ask `Create a direct message
-   with <bot>? (y/n)`, `y` creating a new room while the old one stays
-   in the room list until `:leave`; a person who has not answered an
-   invite from an earlier session would get a second room after `y`;
-   nothing on the screen would say why. The test flips (above), the
-   user documentation's step 1 says "that they have joined", and the
-   CHANGELOG line moves to `### Changed`. Recommendation: (c2).
-2. K-2, `:leave` leaves without forgetting: the room stays in the
-   store as left and in `m.direct`, another client may still list it
-   among direct messages, and `:join` of its room ID keeps the creators'
-   servers as `via`. The alternative is `Room::forget` after the leave,
-   which also removes it from `m.direct` and the store (and then such a
-   `:join` has no `via` but the room ID's server). Recommendation: leave
-   only.
-3. K-3, a preview's matched URL against the message: MSC4095 says a
-   client SHOULD ignore a preview whose matched URL is not in `body`.
-   mautrix-discord takes `matched_url` from Discord's embed URL
-   (`portal_convert.go:589`), which Discord may give in another form
-   than the posted link ([INFERENCE] a canonical URL after redirects,
-   such as `www.youtube.com/watch?v=…` for a `youtu.be` link), so the
-   check would drop such previews. Without it, a sender can show a
-   preview whose host differs from the link `gx` opens, which the host
-   row makes visible, as a link text can differ from its target today.
-   The alternative: show only previews whose matched URL is among the
-   message's links (link spans and bare URLs). Recommendation: no check.
-4. K-4, the message view shows previews as text (title, description,
-   URL) without their images; images in the view would need a second
-   layout beside the editor. Recommendation: text only.
+- K-2, `:leave` leaves without forgetting: the room stays in the store
+  as left and in `m.direct`, another client may still list it among
+  direct messages, and `:join` of its room ID keeps the creators'
+  servers as `via`. The alternative is `Room::forget` after the leave,
+  which also removes it from `m.direct` and the store (and then such a
+  `:join` has no `via` but the room ID's server); step 1 does not need
+  the `m.direct` cleanup, since `get_dm_rooms` reads joined rooms only,
+  and a forget can come later as its own command. Recommendation: leave
+  only.
+- K-3, a preview's matched URL against the message: MSC4095 says a
+  client SHOULD ignore a preview whose matched URL is not in `body`.
+  mautrix-discord takes `matched_url` from Discord's embed URL
+  (`portal_convert.go:589`), which Discord may give in another form
+  than the posted link ([INFERENCE] a canonical URL after redirects,
+  such as `www.youtube.com/watch?v=…` for a `youtu.be` link, or without
+  a trailing slash or tracking parameters), so the check would drop
+  such previews. Without it, a sender can show a preview whose host
+  differs from the link `gx` opens, which the host row makes visible, as
+  a link text can differ from its target today; `host()` ends a host at
+  `\` as browsers do (Task K4a), which a check would rely on too. The
+  alternative: show only previews whose matched URL is among the
+  message's links (link spans and bare URLs). Recommendation: no check.
+- K-4, the message view shows previews as text (title, description,
+  URL) without their images: the view of a text message is the editor,
+  the timeline already shows the image, and images in the view would
+  need a second layout beside the editor. Recommendation: text only.
