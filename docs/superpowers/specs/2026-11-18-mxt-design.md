@@ -232,8 +232,13 @@ The main types in `mxt-core`:
   room's own push rule: `Default`, none, so the account default applies;
   `AllMessages`, added after 0.1.5; `MentionsAndKeywords`; `Mute`; see
   "Notification modes" in "Matrix adapter"), time of the latest activity,
-  and the time of the user's own latest read receipt (`last_read`, for the
-  `read` sort key; see "Room list").
+  the time of the user's own latest read receipt (`last_read`, for the
+  `read` sort key; see "Room list"), and the remote channels the room is
+  bridged to (`bridged: Vec<BridgedChannel>`, added after 0.1.6: each
+  `BridgedChannel { protocol, network: Option<String>, channel }` holds
+  the `protocol.id`, `network.id` and `channel.id` of one of the room's
+  bridge state events, for `message.open`'s Discord message links; see
+  "Bridge state" in "Matrix adapter" and "Links" in "Files and images").
   Spaces are not room summaries; their names only feed `RoomName.network`.
 - `UnreadCounts { messages, notifications, mentions, marked }`. `messages`
   counts unread messages even in muted rooms. `notifications` counts unread
@@ -285,12 +290,14 @@ The main types in `mxt-core`:
   pane, terminal focus (initially focused), the status message and the
   history of status messages (`:messages`), the last search pattern and
   whether it is highlighted (see "Search and jumps"), the pending invites
-  (for `:join`'s completion), the target of the latest `:join`, whose
-  answer the core waits for, the jump list with the entry whose message it
-  loads (see "Jump list"), the open thread, with the main timeline kept
-  aside while the thread is shown, the replied-to message whose thread
-  `gd` waits for (see "Threads"), and the timeline previews that the tui
-  adapter wants and those being fetched (see "Files and images").
+  (for `:join`'s completion), the target of the latest `:join` or of the
+  latest link `gx` looks up, whose answer the core waits for (with the
+  event a link names, to go to once its room opens), the jump list with
+  the entry whose message it loads (see "Jump list"), the open thread,
+  with the main timeline kept aside while the thread is shown, the event
+  whose place `gd` or a link waits for (see "Going to the replied-to
+  message" in "Threads"), and the timeline previews that the tui adapter
+  wants and those being fetched (see "Files and images").
 
 ### Keymap resolver
 
@@ -363,7 +370,42 @@ covered by unit tests.
   either the bridge information or the fact that the room has none. Besides
   the network and protocol names it reads the bridge bot (`bridgebot`) and
   the room type that mautrix bridges declare (`com.beeper.room_type.v2`, else
-  `com.beeper.room_type`: `dm`, `group_dm`, or another value).
+  `com.beeper.room_type`: `dm`, `group_dm`, or another value), and (added
+  after 0.1.6) the IDs of each event's `protocol`, `network` and `channel`
+  sections (their `id` fields, MSC2346), which the summary carries as
+  `RoomSummary::bridged`: one `BridgedChannel` per event whose
+  `protocol.id` and `channel.id` are non-empty strings, with `network`
+  only when `network.id` is one, `m.bridge` events before
+  `uk.half-shot.bridge` ones, each distinct value once (mautrix bridges
+  send both types with the same content; see "Discord message links" in
+  "Files and images").
+  - What the store has (matrix-sdk-base and matrix-sdk 0.19.1): classic
+    sync hands every state event of a joined room, of any type, to
+    `state_events::sync::dispatch` (matrix-sdk-base
+    `response_processors/room/sync_v2.rs:64-66`), which puts it into the
+    state changes under its type and state key whatever the type
+    (`response_processors/state_events.rs:94-173`, the insert at
+    165-172), and mxt's sync filter limits only members (lazy loading,
+    `crates/mxt-matrix/src/sync.rs:161-171`), so the store has each room's
+    `m.bridge` events under all their state keys.
+    `Room::get_state_events(StateEventType::from("m.bridge"))` (matrix-sdk
+    `room/mod.rs:1302-1311`) reads them back as raw events, whose
+    `content` mxt reads as JSON. Each call is one query of the SQLite
+    state store (matrix-sdk-sqlite `state_store.rs:1686-1708`), not a read
+    from memory.
+  - Why the summaries carry the channels, rather than a lookup when a link
+    is opened: the room list task reads every listed room's bridge state
+    anyway, at the start and whenever a sync response or a room info
+    update names the room, to name it, so the IDs cost no extra query and
+    follow the state as the names do. A link's lookup is then a scan of
+    the core's room list in memory, with no store query, no request and
+    nothing to wait for, so `gx` decides at once between opening the room
+    and `files.opener`. A scan on demand in the adapter would read two
+    state event types of every joined room from SQLite for each link, as
+    the direct message lookup's steps 2 and 3 do, and the core would have
+    to wait for its answer before it could hand the link to the opener;
+    an index of the adapter's own would keep what the room list keeps
+    already.
 - Members: after subscribing the open room's timeline, the adapter loads the
   room's members in the background (`Timeline::fetch_members`) when the room
   has at most 500 joined members, so sender names replace bare user IDs. The
@@ -1151,7 +1193,7 @@ why, and exits. The next start logs in as a new device with fresh stores.
 | `COMMAND` | the `:` command line or a `/` search line is open | `command_line` table, then the line editor (see "Line editing") |
 | `PICKER` | the room picker, the emoji picker or the link picker is open | `picker` table, then the line editor of the query |
 | `VIEW` | the message view or a help view is open; the status line shows `VIEW` and the view editor's mode (`VIEW NORMAL`, `VIEW INSERT`, `VIEW VISUAL`, `VIEW SEARCH`) | `message_view` table while its editor is in normal or visual mode and no key waits for the next one (see "Input routing" above), then edtui |
-| `CONFIRM` | an action asks for confirmation, or `:join` before it creates a direct message | `y` confirms, any other key cancels |
+| `CONFIRM` | an action asks for confirmation, `:join` before it creates a direct message, or `gx` before it joins a room that a link names (added after 0.1.6) | `y` confirms, any other key cancels |
 | `SECRET` | the recovery key is being entered | the line editor, masked; `<CR>` submits, `<Esc>` cancels; no keymap |
 
 In `NORMAL`, the room list and the timeline have no character cursor. They
@@ -1436,14 +1478,16 @@ instead, and it never takes more than half of the width.
   `[image: <name>]` without dimensions. Files (also video and audio) show
   `[file: <name> <size>]`, without the size when the event has none, and
   stickers `[sticker: <body>]`. With `ui.timeline.images = "on"` (added
-  after 0.1.4) an image's or a sticker's preview follows its line, at most
-  `ui.timeline.image_rows` rows tall (see "Images in the timeline");
-  otherwise images are not drawn inside the scrolling timeline, and
-  `message.view` shows them.
+  after 0.1.4; the default after 0.1.6) an image's or a sticker's preview
+  follows its line, at most `ui.timeline.image_rows` rows tall (see
+  "Images in the timeline"); with `"off"`, or `ui.image_preview = "off"`,
+  images are not drawn inside the scrolling timeline, and `message.view`
+  shows them.
 - After a search, the matches of its pattern in the messages on the pane
   are highlighted until `:noh` (see "Search and jumps").
 - The cursor follows the newest message from the room's opening until `k`,
-  `<C-u>`, `gg`, a search, `gd` or the jump list moves it to another
+  `<C-u>`, `gg`, a search, `gd`, a link that `gx` opens in mxt or the jump
+  list moves it to another
   message; moving down onto the newest message or `G` follows again, and
   so does going to a jump list entry without a message. While the pane
   shows the newest entry's last row, entries that arrive appear at the
@@ -1512,8 +1556,8 @@ instead, and it never takes more than half of the width.
 | `timeline` | `yy` | `message.yank` | same |
 | `timeline` | `+` | `message.react` (opens the emoji picker) | |
 | `timeline` | `g1` … `g9` | `{ action = "message.react", index = 1 }` … `index = 9` (the reaction shown at that place under the message) | |
-| `timeline` | `gx` | `message.open` (link or attachment) | `gx` |
-| `timeline` | `gd` | `message.goto_reply` (the replied-to message) | go to definition |
+| `timeline` | `gx` | `message.open` (link or attachment; links to Matrix rooms, users and messages and to bridged Discord messages open in mxt, see "Links" in "Files and images") | `gx` |
+| `timeline` | `gd` | `message.goto_reply` (the replied-to message, loading older messages of the timeline that holds it until it arrives; see "Threads") | go to definition |
 | `timeline` | `R` | `message.resend` (a failed message) | |
 | `timeline` | `t` | `thread.open` (the message's thread; see "Threads") | |
 | `thread` | `q` / `<Esc>` | `thread.close` (back to the main timeline) | close window |
@@ -1757,8 +1801,12 @@ next unread room.
     case-sensitively and shows only the current match while its pattern is
     typed (`src/state/search.rs:31-37`, `src/view.rs:281-286`).
 - `gd` jumps to the replied-to message if it is loaded, or to the thread
-  that holds it, or from a thread to the main timeline when that holds it
-  (see "Threads"). Otherwise the status line says that it is not loaded.
+  that holds it, or from a thread to the main timeline when that holds it,
+  and otherwise loads older messages of the timeline that holds it until
+  it arrives (changed after 0.1.6; see "Going to the replied-to message"
+  in "Threads"). The status line says `The replied-to message is not
+  loaded` when that timeline's start loads without it, or when mxt cannot
+  tell where it is.
 
 ### Jump list
 
@@ -1783,9 +1831,13 @@ rooms, as nvim's jump list does.
   (`thread.close`, the position in the thread; see "Threads");
   `cursor.first` and
   `cursor.last` in the timeline (`gg`, `G`); a search that moves the
-  timeline cursor (`/`, `n`, `N`); and `message.goto_reply` (`gd`) when it
-  moves the cursor or goes to another timeline of the room (see
-  "Threads"). In a thread these record positions in the thread. The
+  timeline cursor (`/`, `n`, `N`); `message.goto_reply` (`gd`) when it
+  moves the cursor, loads the message or goes to another timeline of the
+  room (see "Threads"); and `message.open` (`gx`) when it opens a link in
+  mxt (added after 0.1.6): the room switch records it, or, for a link
+  into the open room, the move to the linked message, so each link opened
+  in mxt is one jump (see "Links" in "Files and images"). In a thread
+  these record positions in the thread. The
   core records room switches in `App::open_at`, the
   one place where the open room becomes another room, so every path
   records without a call of its own, and a path added later does too.
@@ -1819,9 +1871,14 @@ rooms, as nvim's jump list does.
   status. The next key or paste ends the wait before it does anything
   else, so the cursor never jumps under a user who has moved on; so do a
   failed page, whose error the status line shows, opening another room,
-  and losing the open room (`Msg::RoomRemoved`). `gd` loads nothing in
-  the timeline it is used in; going into a thread, it loads the message
-  there as going to an entry does (see "Search and jumps" and "Threads").
+  and losing the open room (`Msg::RoomRemoved`). `gd` and the links that
+  `gx` opens in mxt wait the same way (changed after 0.1.6; up to 0.1.6
+  `gd` loaded nothing in the timeline it was used in, and went into a
+  thread only): they put the cursor on the message once it loads, and
+  when it is gone the cursor stays where it is and the status line says
+  `The replied-to message is not loaded` or `The linked message is not
+  loaded` (see "Going to the replied-to message" in "Threads" and "Links"
+  in "Files and images").
 - An entry whose room is not in the room list (the user left it) is
   skipped, and so is an entry whose event is not in its timeline (the
   room's main timeline, or the thread's)
@@ -1849,6 +1906,28 @@ rooms, as nvim's jump list does.
   load again, so the grace period ends, pagination resumes, and a new
   one starts once the start is loaded again. An entry in the open room
   whose start was loaded before the move is judged at once.
+- A wait has a target (added after 0.1.6): an event ID, as above, or a
+  time, for a link to a bridged Discord message, which names no Matrix
+  event (see "Discord message links" in "Files and images"). A time `T`
+  is settled once the timeline's oldest remote item is older than `T`:
+  the target is then the first remote item, in timeline order, whose
+  timestamp is exactly `T`, and without one the wait ends as for an
+  event that is gone, at once, with no grace period. Until then older
+  messages load; once the start is loaded, the grace period runs, and its
+  end makes the same choice among the items loaded by then. Strictly
+  older, not "at or before": the parts of one Discord message share its
+  time, and a page boundary between them would leave the first part
+  unloaded while the oldest loaded item is already at `T`; and the
+  oldest loaded item rather than any older one, so that one message out
+  of time order among newer ones (see "Risks") does not stop the wait
+  early. Local echoes do not count; a remote item's timestamp is its
+  event's `origin_server_ts` (matrix-sdk-ui
+  `timeline/event_item/mod.rs:337-344`). One mechanism for both:
+  `JumpWait` keeps a `WaitTarget`, `Event(EventId)` or `Time(Timestamp)`,
+  and asks the shown timeline after each change and each page whether
+  the target is at an index, not loaded yet, or absent, so pagination,
+  the grace timer, the next key or paste, a failed page and a room switch
+  end both alike. The jump list's own entries keep event targets.
 - With no entry left in that direction, nothing moves: the index stays,
   the position `jump.back` would have added is not added, and the status
   line says `No older jump` or `No newer jump`, after what was skipped
@@ -2043,26 +2122,65 @@ Going to the replied-to message:
   entries, kept aside: there it records the jump, closes the thread as
   going to a jump list entry without a thread does (no second jump), and
   puts the cursor on the message. Otherwise the core asks the adapter
-  which thread holds the message: `MatrixEffect::FindThread { room,
-  event }`, answered by `Msg::ThreadFound { room, event, root:
-  Option<EventId> }`. The adapter looks in the room's event cache only,
-  in memory and then in its store, without a request (`Room::event_cache`,
-  matrix-sdk
-  `room/mod.rs:3969-3973`; `RoomEventCache::find_event`,
-  `event_cache/caches/room/mod.rs:169-180`), and reads the thread relation
-  of what it finds (`TimelineEvent::raw`, matrix-sdk-common
+  where the message is (changed after 0.1.6):
+  `MatrixEffect::LocateEvent { room, event }`, answered by
+  `Msg::EventLocated { room, event, place }`, `place` being
+  `EventPlace::Thread(root)`, `EventPlace::Main` (in no thread) or
+  `EventPlace::Unknown`. They replaced 0.1.6's `FindThread` and
+  `ThreadFound { root: Option<EventId> }`, whose `None` meant both "in no
+  thread" and "not in the event cache". The status line says `Loading
+  older messages…` from the question on. The adapter reads the event
+  with `Room::load_or_fetch_event` (matrix-sdk `room/mod.rs:826-858`):
+  from the room's event cache, in memory and then in its store
+  (`Room::event_cache`, `room/mod.rs:3969-3973`;
+  `RoomEventCache::find_event`, `event_cache/caches/room/mod.rs:169-180`),
+  and only when the cache does not have it with one request,
+  `GET /_matrix/client/v3/rooms/{roomId}/event/{eventId}` (`Room::event`,
+  `room/mod.rs:805-818`, which decrypts it and leaves the cache alone,
+  `:845-857`). It reads the thread relation of what it gets
+  (`TimelineEvent::raw`, matrix-sdk-common
   `deserialized_responses.rs:810-812`; `serde_helpers::extract_thread_root`,
-  `serde_helpers.rs:69-71`, which matrix-sdk re-exports). With the root of
-  a thread that is not the shown one, `gd` records the jump and goes to
-  the message in that thread as going to a jump list entry does: the
-  thread opens in place of the main timeline or of the other thread, and
-  its older replies load until the message arrives (`Loading older
-  messages…`, ended as there). Without a root, or with the shown thread's,
-  the status line says `The replied-to message is not loaded`, as before:
-  `gd` loads nothing in the timeline it is used in. The next key or
-  paste, opening another room and losing the open room drop the pending
-  question, as they end a jump list wait, and an answer to a dropped
-  question is ignored.
+  `serde_helpers.rs:69-71`, which matrix-sdk re-exports; a decrypted event
+  keeps the relation, which matrix-sdk-crypto copies from the encrypted
+  event, `olm/group_sessions/inbound.rs:651-654`). A failed request (the
+  homeserver does not give the event, or does not answer) is `Unknown`,
+  logged at `debug`.
+- The answer chooses the timeline, and `gd` records its one jump with it:
+  - `Thread(root)` of a thread that is not the shown one: the thread opens
+    in place of the main timeline or of the other thread, as going to a
+    jump list entry does, and its older replies load until the message
+    arrives.
+  - `Thread(root)` of the shown thread: its older replies load until the
+    message arrives.
+  - `Main`: in the main timeline, older messages load until it arrives;
+    from a thread, the thread closes first, as going to a jump list entry
+    without a thread does.
+  - `Unknown`: no jump, nothing loads, and the status line says `The
+    replied-to message is not loaded`: a message the homeserver does not
+    give by its ID would not come with older messages either, since it
+    applies the same history visibility to `/messages`.
+
+  The loading is the jump list's wait (see "Jump list": `Loading older
+  messages…`, ended by the next key or paste, a failed page, another room
+  or the room's removal). When that timeline's start loads without the
+  message and the grace period passes, the cursor stays where it is and
+  the status line says `The replied-to message is not loaded`. The next
+  key or paste, opening another room and losing the open room also drop
+  a pending question, and an answer to a dropped question is ignored.
+  Links to Matrix messages that `gx` opens go to their message the same
+  way (see "Links" in "Files and images").
+- Why the lookup comes first and may send a request (changed after 0.1.6;
+  up to 0.1.6 `gd` loaded nothing in the timeline it was used in, and
+  asked the event cache only): the main timeline hides replies in
+  threads, so loading it never shows a message in a thread, and a reply
+  to one that the cache lacks would page through to the room's start
+  before anything could find it there; paging does put every event it
+  passes, thread replies included, into the event cache
+  (`event_cache/caches/room/pagination.rs:330-406`), but only a lookup
+  reads them. The request tells which timeline to load before anything
+  loads, at the cost of one request when the cache lacks the event (the
+  SDK's reply preview fetched the event the same way and did not keep
+  it). A message whose place is known loads in its own timeline only.
 - Why `gd` opens the thread rather than only saying where the message is:
   telling that it is in a thread takes the same lookup as opening it,
   since nothing the timeline has says so, and with the root, going there
@@ -2429,9 +2547,13 @@ and for talking to bridge bots. The core reads the argument as:
   server name);
 - a user ID, `@` and text with a `:` (`@alice:example.org`);
 - a matrix.to link to one of those, `https://matrix.to/#/` followed by it,
-  percent-encoded or not, optionally with `?via=<server>` parameters; a
-  link to an event (`https://matrix.to/#/!abc:example.org/$event`) stands
-  for its room;
+  percent-encoded or not, optionally with `?via=<server>` parameters, or
+  (added after 0.1.6) a `matrix:` URI to one of them
+  (`matrix:r/mxt:example.org`, `matrix:roomid/abc:example.org`,
+  `matrix:u/alice:example.org`, percent-encoded or not, optionally with
+  `via` and `action` parameters; see "Links" in "Files and images"); a
+  link to an event (`https://matrix.to/#/!abc:example.org/$event`,
+  `matrix:roomid/abc:example.org/e/event`) stands for its room;
 - anything else: the name of a pending invite, the best fuzzy match among
   the pending invites' names, as `:open` matches room names; with no
   match the status line says `No pending invite matches "<argument as
@@ -2444,6 +2566,7 @@ forms is taken as that form. A room ID of a room in the room list opens it
 at once, without a request. Otherwise the core shows `Joining…` and sends
 `MatrixEffect::Join { target }`: the argument as typed, or for an invite
 its room ID. The matrix adapter parses it with ruma (`MatrixToUri::parse`,
+`MatrixUri::parse` for `matrix:` URIs, added after 0.1.6,
 `OwnedRoomOrAliasId`, `OwnedUserId`) and answers with one of:
 
 - `Msg::Joined { target, room, how }`, where `how` is `Already` (the user
@@ -2531,7 +2654,8 @@ and takes the room with the latest activity when one step finds several:
    or like the step that found a room.
 
 Opening an existing direct message and joining a room by its alias, ID or
-link never ask.
+link with `:join` never ask; a link that `gx` opens asks before anything
+joins (below).
 
 User targets and `CreateDm` run one at a time in the adapter: each lookup,
 with its creation, ends before the next starts, so two quick `:join`s of
@@ -2560,18 +2684,70 @@ create one` instead, and one that arrives while a later `:join` is
 waited for changes nothing.
 When the room opens, the status line says `Joined <room>` after
 `Joined`, `Created a direct message` after `Created`, and nothing after
-`Already` (a `Joining…` still shown is cleared).
+`Already` (a `Joining…`, or a link's `Looking up …`, still shown is
+cleared).
 
 Failures are status line errors, logged like every failure, and name
 neither the target nor the room, which can be an ID: `Joining failed: no
 room has this alias` when the room directory does not know the alias
 (`M_NOT_FOUND`); `Joining failed: not a room alias, room ID, user ID or
-matrix.to link` when ruma rejects the target; for a user target and
+Matrix link` when ruma rejects the target (`matrix.to link` up to 0.1.6,
+before `matrix:` URIs); for a user target and
 `CreateDm` `Opening the direct message failed: <reason>`; otherwise
 `Joining failed: <reason>`, with the shortened reason other failures show
 (`the homeserver answered 403 M_FORBIDDEN` for a refused join). The
 `CONFIRM` question names the user, but it is neither logged nor kept in
 the status line's history.
+
+Links that `gx` opens (added after 0.1.6; see "Links" in "Files and
+images") join a room only after `y`. A link is chosen by its sender, so
+it must not join a room on one key, while `:join` stays a command that
+joins at once (the supervisor's decision, 2026-12-06). For a link to a
+room that is not in the room list, and for a link to a user, the core
+shows `Looking up <target>…` (`<target>`: the alias, room ID or user ID
+the link names), waits for the answer as for `:join`, and sends
+`MatrixEffect::FindRoom { target }`, `target` the link as written, which
+the adapter parses as it parses `Join`'s and answers without joining or
+creating anything:
+
+- A room target: a joined room by its ID, its canonical alias or one of
+  its alternative aliases, from the store without a request (as for
+  `Join` above; `Room::canonical_alias` and `Room::alt_aliases` read the
+  room info in memory, matrix-sdk-base `room/mod.rs:250-257`), is answered
+  `Msg::Joined { how: Already }`, and a space with the space error.
+  Otherwise an alias is resolved through the room directory before
+  anything is asked (`Client::resolve_room_alias`, matrix-sdk
+  `client/mod.rs:1526-1532`: one `GET
+  /_matrix/client/v3/directory/room/{roomAlias}`, which
+  `join_room_by_id_or_alias` sends anyway before it joins,
+  `client/mod.rs:1845-1848`): a joined room is answered `Already` too,
+  which finds a room under an alias that its state does not list, and an
+  alias the directory does not know is the error `Opening the link
+  failed: no room has this alias`. A room the user is not in is answered
+  `Msg::NotJoined { target, invite }`, `invite` being its room ID when the
+  user has a pending invite to it, else `None`.
+- A user target runs the direct message lookup's steps 1 to 3, which join
+  nothing, and answers `Already` with their room; step 4's pending invite
+  is answered `NotJoined` with its room ID instead of being accepted, and
+  nothing found is `Msg::NoDirectMessage`, whose question before creating
+  one stays as for `:join`. Lookups of users run one at a time with
+  `Join`'s and `CreateDm`'s.
+- Other failures say `Opening the link failed: <reason>` for a room
+  target, and `Opening the direct message failed: <reason>` for a user.
+
+`NotJoined` while the core waits for that target asks in `CONFIRM` mode
+`Join <room>? (y/n)`. `<room>` is the pending invite's name from
+`Msg::Invites` (for an invite to a direct message, the inviter's), else
+the alias or room ID the link names, else, for a user's invite not yet
+in `Msg::Invites`, the user ID. `y` shows `Joining…` and sends
+`MatrixEffect::Join` with the invite's room ID, which accepts it, or else
+with the link as written, so its `via` servers reach `/join`; the answer
+opens the room as for `:join` (`Joined <room>`) and then goes to the
+link's event, if it names one. Any other key cancels, and nothing is
+joined. A `NotJoined` that arrives while nothing or another target is
+waited for changes nothing: the user has moved on, and a link opens
+nothing under them. Like the other question, it is neither logged nor
+kept in the status line's history.
 
 Pending invites come from `Msg::Invites` (see "Matrix adapter"): each
 invited room's ID and display name (`Room::display_name`; for an invite to
@@ -2675,13 +2851,18 @@ list, so mxt does not offer an event-level mention list.
 
 ### Files and images
 
-- `gx` on a message with links opens the link with `files.opener`, or offers
-  a link picker when there are several. Links are the message's anchors and
-  the bare `http://`/`https://` URLs in its text (not inside inline code;
+- `gx` on a message with links opens the link, or offers a link picker
+  when there are several. Links are the message's anchors and the bare
+  `http://`/`https://` URLs in its text (not inside inline code;
   surrounding brackets, quotes and sentence punctuation, including
-  full-width punctuation, are not part of the URL). Other schemes
-  (`mailto:`, `matrix:`) are not offered. The status line shows
-  `Opening <url>`, because the link text may differ from its target.
+  full-width punctuation, are not part of the URL). `http://` and
+  `https://` links are offered, and (added after 0.1.6) anchors to the
+  `matrix:` URIs that mxt reads (see "Links" below); other schemes
+  (`mailto:`, a `matrix:` URI that mxt does not read) are not. Links to
+  Matrix rooms, users and messages and to bridged Discord messages open
+  in mxt (added after 0.1.6, below); every other link goes to
+  `files.opener`, and the status line shows `Opening <url>`, because the
+  link text may differ from its target.
 - `gx` on an attachment shows `Downloading <name>`, downloads it to
   `files.download_dir` (created when it is missing), shows `Saved <path>`,
   and runs `files.opener` with the file path appended.
@@ -2692,6 +2873,133 @@ list, so mxt does not offer an event-level mention list.
   existing file is never overwritten. The opener gets the path or URL as one
   argument and never runs through a shell; mxt does not wait for it, and its
   output is discarded.
+- Links (added after 0.1.6, the owner's request). `message.open` and the
+  link picker's choice read each link in the core, with no request,
+  before anything goes to `files.opener` (`mxt_core::link`):
+  - A Matrix link is a matrix.to link, `https://matrix.to/#/` followed by
+    a room ID, a room alias or a user ID, a room's optionally followed by
+    `/` and an event ID (the two in either order, as ruma reads them),
+    and optionally `?via=<server>` parameters and no other parameter; or a
+    `matrix:` URI (the spec's "Matrix URI scheme"): `matrix:roomid/<id>`,
+    `matrix:r/<alias>` (also `room/`) or `matrix:u/<user>` (also `user/`),
+    the identifiers without their sigils, a room's optionally followed by
+    `/e/<event>` (also `event/`), and optionally `via` and `action`
+    parameters (`action` is not read: mxt asks before joining whatever it
+    says), the scheme in any case and no authority (`matrix://…`).
+    Identifiers may be percent-encoded or not; each path segment is
+    decoded on its own, so an event ID of room version 3 with an encoded
+    `/` stays one segment, and a segment that does not decode to UTF-8
+    makes the link no Matrix link. The rules follow ruma's parsers, which
+    the adapter runs on the same link (`MatrixToUri::parse` and
+    `MatrixUri::parse`, ruma-common 0.20.2 `identifiers/matrix_uri.rs:
+    283-327, 474-502`; `MatrixId::parse_with_sigil` and `parse_with_type`,
+    `:49-120`), so what the core takes for a Matrix link the adapter
+    reads the same. A matrix.to link the core does not read goes to
+    `files.opener` (the browser shows matrix.to's page); a `matrix:` URI
+    it does not read is not offered. The core decodes percent-encoding
+    itself, in a few lines, so `mxt-core` gains no dependency.
+  - A link to a room: a room ID in the room list opens that room as
+    `room.open` does; any other room goes through `FindRoom` and, for a
+    room the user is not in, the question (see "Joining rooms and direct
+    messages"), and opens once the room list has it. A link to the open
+    room without an event only focuses the timeline, as `:open` does.
+  - With an event, the cursor then goes to the event as `gd` goes to the
+    replied-to message (see "Going to the replied-to message" in
+    "Threads"): at once when the shown timeline or the main timeline kept
+    aside holds it; otherwise after `LocateEvent`'s answer, in the thread
+    or the main timeline that holds it, loading older messages until it
+    arrives (`Loading older messages…`, ended as there). When that
+    timeline's start loads without it, or the adapter cannot tell where it
+    is, the status line says `The linked message is not loaded` and the
+    cursor stays where it is (on the newest message of a room just
+    opened).
+  - A link to a user opens the direct message with that user through
+    `FindRoom`'s lookup: an existing one opens, a pending invite to one is
+    accepted only after `y`, and with none the core asks `Create a direct
+    message with <user>? (y/n)` as for `:join`.
+  - A Discord message link (below) whose channel is bridged into a listed
+    room opens that room and goes to the message; any other Discord link
+    goes to `files.opener`, as does any link that is neither.
+  - Each link opened in mxt records one jump, the position where `gx` was
+    used: opening another room records it (`App::open_at`, also when the
+    room opens after the question and the join), and a link into the open
+    room records it as `gd` does, before the cursor moves or the message
+    starts loading (in its timeline, or in the main timeline after a
+    thread shown is closed). So `<C-o>` goes back to where `gx` was used.
+    A link that opens nothing (the question declined, a lookup that
+    failed, a message of the open room that mxt cannot place, `Unknown`)
+    records nothing; one whose message is not found keeps the jump of
+    the room it opened.
+- Discord message links (added after 0.1.6): the one place where mxt
+  relies on one bridge's behaviour, mautrix-discord's (read at its `main`,
+  `0dd14c1`, 2026-11-05). It is kept small and apart, in
+  `mxt_core::link::discord`, besides the generic bridge-state IDs the
+  adapter reads (see "Bridge state" in "Matrix adapter"):
+  - The link: `https://discord.com/channels/<guild>/<channel>/<message>`,
+    also with `http://` and the hosts `discordapp.com`, `ptb.discord.com`,
+    `canary.discord.com`, `ptb.discordapp.com` and `canary.discordapp.com`
+    (scheme and host in any case), `@me` as the guild for direct messages,
+    an optional trailing `/`, and a query or fragment, which is ignored.
+    Each ID is a snowflake: 1 to 20 ASCII digits that fit in 64 bits. A
+    link to a channel alone (`/channels/<guild>/<channel>`), or with more
+    segments, is no message link and goes to `files.opener`.
+  - The room: a listed room one of whose `BridgedChannel`s has the
+    protocol `discordgo`, the link's channel, and as its network the
+    link's guild, or no network for `@me`; among several, the one with the
+    latest activity. mautrix-discord writes exactly these in
+    `getBridgeInfo` (`portal.go:313-356`): `Protocol.ID = "discordgo"`,
+    `Channel.ID = portal.Key.ChannelID`, and `Network.ID = portal.GuildID`
+    for a guild channel, no `Network` for a portal without a guild (a
+    direct or group message); the same content as `m.bridge` and as
+    `uk.half-shot.bridge`, under the state key
+    `fi.mau.discord://discord/<guild>/<channel>`, or
+    `fi.mau.discord://discord/dm/<channel>` (in the room's initial state,
+    `:410-420`, and from `UpdateBridgeInfo`, `:358-374`). mautrix-discord
+    bridges a Discord thread into its parent channel's room as a Matrix
+    thread: a thread's channel ID finds the parent's portal (`findPortal`,
+    `user.go:1233-1241`), and the parts get an `m.thread` relation to the
+    thread's root event (`handleDiscordMessageCreate`, `portal.go:620-711`,
+    at `:650-658, 670-672`). So no room has a thread's channel ID, and
+    links to a thread's messages go to `files.opener`.
+  - The message: no Matrix event names the Discord message ID, but each
+    of its events has the snowflake's time as `origin_server_ts`.
+    `handleDiscordMessageCreate` computes `ts, _ :=
+    discordgo.SnowflakeTimestamp(msg.ID)` (`portal.go:662`) and sends
+    every part with `ts.UnixMilli()` (`:686`) through `sendMatrixMessage`
+    (`:1084-1098`), which calls `SendMassagedMessageEvent`; mautrix-go
+    (at `6bc5698125c2`, the version mautrix-discord's `go.mod` pins) puts
+    the time in `ReqSendEvent{Timestamp: ts}` (`appservice/intent.go:
+    162-168`), and `Client.SendMessageEvent` sends it as the `ts` query
+    parameter (`client.go:1013-1044`, `queryParams["ts"]` at 1027-1028).
+    The Application Service API's timestamp massaging makes that the
+    event's `origin_server_ts` (spec v1.19, "Timestamp massaging": for an
+    application service, on `PUT /rooms/{roomId}/send/…` and `PUT
+    /rooms/{roomId}/state/…`). A backfill uses the same time, one message
+    at a time through `handleDiscordMessageCreate`, or with Beeper's batch
+    send and `Timestamp: ts.UnixMilli()` (`backfill.go:204-214, 272,
+    306`). The snowflake's time is `(id >> 22) + 1420070400000` ms
+    (discordgo's `SnowflakeTimestamp`, beeper/discordgo `util.go:15-23` at
+    `49256f3e1ca7`, which mautrix-discord's `go.mod` puts in place of
+    bwmarrin/discordgo; Discord's documentation, "Snowflakes":
+    `175928847299117063` is 2016-04-30 11:18:25.796 UTC, `1462015105796`).
+  - So the room opens, its main timeline is shown (a thread shown in it is
+    closed, as going to a jump list entry without a thread does), and the
+    jump list's wait looks for the time (see "Jump list"): the first event
+    in timeline order whose `origin_server_ts` is exactly the snowflake's
+    time, which is the first part of a message that has several. The
+    parts are its text, then its attachments, stickers and video embeds
+    (`convertDiscordMessage`, `portal_convert.go:277-339`), and the first
+    is the one the bridge itself maps the message to (`markMessageHandled`,
+    `portal.go:606-618`) and puts a reply on (`:673-680`). No nearer event
+    stands in for it (the owner's decision): when none matches, the status
+    line says `The linked message is not loaded`.
+  - What it does not find: a message sent from Matrix through the bridge
+    keeps its Matrix event and that event's own time, a little before the
+    Discord message's (`handleMatrixMessage` records the Discord ID for
+    the Matrix event, `portal.go:1747-1778`, and the gateway's copy is
+    dropped as a duplicate, `:637-641`), so a link to it says `The linked
+    message is not loaded`; and a message whose bridging failed. Links of
+    other Discord bridges (another protocol ID) go to `files.opener`.
 - `:upload <path>` sends the file as an image, video, audio or file message
   by the MIME type guessed from the file (mxt shows video and audio as
   files). A leading `~/` is the home directory; relative paths are relative
@@ -2841,11 +3149,39 @@ list, so mxt does not offer an event-level mention list.
     blocks in place. Not tried yet: kitty, Ghostty, iTerm2 and Windows
     Terminal, and kitty graphics inside tmux.
 - Images in the timeline (added after 0.1.4). `ui.timeline.images = "on"`
-  (off by default; `ui.image_preview = "off"` turns it off too) shows
+  (the default after 0.1.6; `"off"` up to 0.1.6; `ui.image_preview =
+  "off"` turns previews off too) shows
   image messages and stickers with a preview below their `[image: …]` or
   `[sticker: …]` line, at most `ui.timeline.image_rows` rows tall (16 by
   default; 8 up to 0.1.5, changed after it at the owner's request), with
   the message view's protocol choice:
+  - On by default (changed after 0.1.6: the owner uses previews daily).
+    In a terminal without a graphics protocol, `auto` chooses half blocks,
+    as everywhere mxt knows nothing better: inside WSL without SSH (no
+    query), inside tmux whose client draws neither sixel nor kitty
+    graphics, and elsewhere when ratatui-image's query finds no protocol,
+    or fails (`Picker::halfblocks()`, `crates/mxt-tui/src/image_view.rs:
+    393-407`). Such a terminal shows each image or sticker as coloured `▀`
+    cells, up to 16 rows by the item's width at 1 by 2 pixels per cell:
+    the picture is recognisable, not readable, and `<CR>` shows it
+    larger. What the default costs every user who does not turn it off:
+    each image and sticker on or near the pane is fetched (at most 4 at a
+    time; the event's thumbnail, else for unencrypted media the server's
+    640 by 480 thumbnail, else the file, decrypted for encrypted media,
+    never above 10 MiB; see "Fetching"), which the media cache keeps on
+    disk; the worker thread `mxt-previews` starts with every session and
+    decodes them; up to 64 previews and 64 MiB stay in memory; each image
+    takes up to `image_rows` rows of the pane, so fewer messages fit; and
+    iTerm2 previews send their rows again on each scroll step, which a
+    slow SSH link can feel (see "Drawing"). Nothing else read the old
+    default: the core and the matrix adapter fetch previews only for the
+    tui adapter's wanted lists, which it sends only after
+    `Tui::enable_previews`, and `mxt` calls that when `images` is on
+    (`crates/mxt/src/startup.rs:287-295`), which does nothing with
+    `ui.image_preview = "off"`. What changes besides the user
+    documentation is the configuration's default, the value an unknown
+    `images` falls back to (the default, `"on"`, with the same warning),
+    and the example configuration, which shows the defaults.
   - Layout, in the tui adapter alone. A preview's box is `image_rows` rows
     by the item's text width in columns, measured in the encoder's cell
     size in pixels (tmux's cell size for tmux's sixel,
@@ -3124,7 +3460,7 @@ timeoutlen = 1000                                 # milliseconds
 room_list = { visible = true, sort = "recent", width = 30, network = "inline" }
 time_format = "%H:%M"                             # strftime, in the local time zone
 image_preview = "auto"                            # "auto" | "off" | "iterm2" | "sixel" | "kitty" | "halfblocks"
-timeline = { images = "off", image_rows = 16 }    # images: "off" | "on"; image_rows: 1 to 50
+timeline = { images = "on", image_rows = 16 }     # images: "on" | "off"; image_rows: 1 to 50
 read_receipts = "public"                          # "public" | "private"
 
 [files]
@@ -3149,9 +3485,11 @@ Settings:
   `"iterm2"`, `"sixel"`, `"kitty"` and `"halfblocks"`, which force that
   graphics protocol when the choice for the terminal is wrong; see "Files
   and images".
-- `ui.timeline` (added after 0.1.4) is a table: `images = "off"` (the
-  default) or `"on"`, which shows image messages and stickers with a
-  preview in the timeline, and `image_rows`, an integer from 1 to 50 (16
+- `ui.timeline` (added after 0.1.4) is a table: `images = "on"` (the
+  default after 0.1.6; `"off"` was the default up to 0.1.6) or `"off"`,
+  which leaves image messages and stickers without a preview in the
+  timeline, while `"on"` shows them with one;
+  and `image_rows`, an integer from 1 to 50 (16
   by default; 8 up to 0.1.5), the most rows a preview takes; see "Images
   in the timeline".
   `ui.image_preview = "off"` turns previews off too, whatever `images`
@@ -3303,9 +3641,17 @@ wrong type. `:react` takes no index. `g1` … `g9` in `timeline` are the
 default keys for `index = 1` … `9` (see "Default keymap").
 
 `room.join` (added after the first release) takes `target`, a non-empty
-string, required: a room alias, a room ID, a user ID, a matrix.to link or
-the name of a pending invite, read as `:join` reads its argument when the
-action runs (see "Joining rooms and direct messages").
+string, required: a room alias, a room ID, a user ID, a matrix.to link, a
+`matrix:` URI (added after 0.1.6) or the name of a pending invite, read
+as `:join` reads its argument when the action runs (see "Joining rooms
+and direct messages").
+
+`message.open` and `message.goto_reply` keep their names and take no
+arguments; what they do changed after 0.1.6: `message.open` opens links
+to Matrix rooms, users and messages and to bridged Discord messages in
+mxt (see "Links" in "Files and images"), and `message.goto_reply` loads
+older messages until the replied-to message arrives (see "Going to the
+replied-to message" in "Threads").
 
 `room.notify` (added after 0.1.5) takes `mode`, `"all"` or `"mentions"`,
 which sets the room's mode to all messages or to mentions and keywords
@@ -3632,7 +3978,8 @@ at `debug` by the worker (see "Error handling").
     mark (`read_up_to` from each kind of unthreaded receipt, none before
     one, in a room without unread messages or in the thread view), and
     `gd` to a message in the main timeline from a thread and to a message
-    in a thread through `FindThread`, with the answers that do not apply
+    in a thread through `FindThread` (`LocateEvent` after owner work J),
+    with the answers that do not apply
   - owner work G: the timeline previews' queue (the wanted items fetched
     at most 4 at a time across rooms, a newer list replacing the queue,
     answers for another room dropped, the wanted list dropped on a room
@@ -3697,6 +4044,33 @@ at `debug` by the worker (see "Error handling").
     fallback, in a thread, a `[keymap.timeline]` binding of `<CR>`
     applying in threads too, and `"<CR>" = "message.view"` in
     `[keymap.timeline]` bringing back the view on a root
+  - owner work J: `Link::parse` (matrix.to links to a room ID, an alias, a
+    user and an event, the event before or after the room, with `via`,
+    percent-encoded and not, an encoded `/` in an event ID, and those it
+    does not read: another parameter, an event alone, an empty or
+    undecodable segment; `matrix:` URIs of each type under both names,
+    `/e/` after a room ID and after an alias, `via` and `action`, encoded
+    and not, the scheme in capitals, and those it does not read: an
+    unknown type, `e/` alone, an authority; Discord links on each host,
+    with `@me`, a trailing `/`, a query and a fragment, `http://`, and
+    those it does not read: a channel alone, an extra segment, IDs that
+    are not digits or do not fit 64 bits, `discord.gg` and other hosts);
+    the snowflake's time (Discord's documented example, ID 0 at the
+    Discord epoch); the room lookup by bridged channel (each part of the
+    match, `@me` only without a network, several rooms giving the latest
+    activity); `gx` and the link picker opening each kind of link in mxt
+    and every fallback to `files.opener` with `Opening <url>`, a `matrix:`
+    URI it does not read not offered; the question before joining
+    (`Looking up …`, each `<room>` of `Join <room>? (y/n)`, `y` sending
+    `Join` with the link or the invite's room ID and going to the event
+    once the room is listed, any other key and a late answer sending
+    nothing, `:join` of the same link never asking), a user link's
+    lookup; the time wait (several parts at the link's time, a page
+    boundary between them, no exact match, the start with only newer
+    items and with items at the time, local echoes ignored, the wait
+    ended by a key); `gd`'s lookup and each `EventLocated` place, from
+    the main timeline and from a thread, and its end states; and one jump
+    per link opened in mxt, `<C-o>` going back to where `gx` was used
 - `mxt-matrix`: tests with constructed inputs for converting SDK values into
   domain types, HTML rendering, download file names, the dimensions of
   uploaded images and the session file. The send queue paths are tested
@@ -3732,8 +4106,9 @@ at `debug` by the worker (see "Error handling").
   reply sent into a thread (the `m.thread` relation, `m.in_reply_to` and
   `is_falling_back` in the request), an upload into a thread, a thread's
   receipt as one request, threaded or unthreaded (`thread_id` in the
-  request or not), and `FindThread` on an event in a thread, on one
-  outside threads and on one the event cache does not have; and the room
+  request or not), and `FindThread` (`LocateEvent` after owner work J,
+  below) on an event in a thread, on one outside threads and on one the
+  event cache does not have; and the room
   list's read time from the store, with receipts of both types,
   unthreaded and `main`, and threaded ones and other users' left out.
   For owner work G, the same harness covers previews: `FetchPreview` on
@@ -3766,6 +4141,21 @@ at `debug` by the worker (see "Error handling").
   and the reaction senders: sorted by timestamp, the names from member
   events in the store, none for a sender without one, and a name that
   reaches the store later showing in the item's next diff.
+  For owner work J, the same harness covers `LocateEvent` (an event in
+  the cache, in a thread and outside threads, without a request; one the
+  cache lacks, read with one `GET …/event/…` (`mock_room_event`,
+  matrix-sdk `test_utils/mocks/mod.rs:606`), in a thread and outside;
+  a 404 answered `Unknown`), `FindRoom` (a joined room by its ID, its
+  canonical alias and an alternative alias without a request; an alias
+  the store does not know resolved (`mock_room_directory_resolve_alias`,
+  `:660`) to a joined room and to another room, with no `/join` request;
+  an unknown alias; a room ID not joined and an invited room, without a
+  request; a user with a direct message, with a pending direct invite,
+  which is not joined, and with none; a space), `Join` of a `matrix:`
+  URI with its `via` in the request, and the bridged channels read from
+  `m.bridge` and `uk.half-shot.bridge` with mautrix-discord's content (a
+  guild channel, a direct message without `network`, the two types
+  counted once, blank IDs left out).
 - `mxt-tui`: unit tests, for example of key conversion, the editor keys
   `mxt-tui` handles itself, wrapping and the cursor by grapheme cluster, the
   composers' reports to the core, and the layout; some assert rendered rows
@@ -3827,7 +4217,8 @@ at `debug` by the worker (see "Error handling").
   the complete example of the user documentation loading without
   warnings.
   Owner work G adds: `ui.timeline` (each value, an unknown `images` value
-  as a warning that keeps `"off"`, `image_rows` outside 1 to 50 and of the
+  as a warning that keeps the default, `"off"` until owner work J and
+  `"on"` after it, `image_rows` outside 1 to 50 and of the
   wrong type as errors); the history file (a round trip, mode 0600, the
   replace through `history.tmp` (a leftover `history.tmp` removed first,
   a symlink there not followed), a missing, unreadable, wrongly headed or
@@ -4160,7 +4551,9 @@ asking for the recovery key ("Startup").
   which the code shows (the option is read only for the room's count
   filter and thread subscriptions) and mxt's tests against
   `MatrixMockServer` confirm.
-- **Images in the timeline** (owner work G). iTerm2 previews cost the
+- **Images in the timeline** (owner work G; on by default after owner
+  work J, so these costs reach every user who does not turn previews
+  off, see "Images in the timeline"). iTerm2 previews cost the
   most per scroll step: every visible row's PNG is sent again whenever a
   preview moves (see "Images in the timeline"), tens to a hundred-odd
   kilobytes per preview, which a slow SSH link can feel when `j` is held.
@@ -4226,6 +4619,39 @@ asking for the recovery key ("Startup").
   show as user IDs until mention completion loads the members and the
   item changes. Display names are not made unique: two members named
   `Alice` read the same, as senders in the timeline do.
+- **Discord message links** (owner work J). They rely on mautrix-discord
+  as read at `0dd14c1`: the `m.bridge` IDs and the massaged time (see
+  "Discord message links" in "Files and images"). A bridge that changes
+  either, or another Discord bridge, makes these links go to
+  `files.opener` or say `The linked message is not loaded`; nothing
+  else breaks. The wait relies on the timeline's order following time,
+  which the spec does not promise (a massaged time "doesn't affect the
+  server-side ordering"): mautrix-discord sends a channel's messages in
+  Discord's order, live and in its backfill, so in a bridged room order
+  and time agree, but a homeserver whose clock runs behind Discord's can
+  put a Matrix user's own message, stamped with the homeserver's time,
+  among them out of order; so the wait stops only when the oldest loaded
+  message is older than the link's time, not at the first older one. It
+  also takes the items of one page as one batch of diffs (an event cache
+  update is one timeline transaction, matrix-sdk-ui
+  `timeline/controller/state.rs:77-91`), so the oldest loaded item never
+  comes before newer items of its page. Two Discord messages of one
+  channel in the same millisecond share a time; the first in timeline
+  order wins. Messages sent from Matrix through the bridge, and messages
+  in Discord threads, are not found (see there). Checked against the
+  sources and by tests with constructed timelines; the account check
+  covers one guild channel.
+- **Links that look up a room or a message** (owner work J). An alias
+  link the store does not know is resolved before the question (one
+  directory request, which the homeserver may pass on to the alias's
+  server over federation), and `gd` and message links fetch a message
+  the event cache lacks (one request); both only read. matrix.to links
+  that the core reads open in mxt and no longer in the browser. The
+  core's parser and ruma's could disagree on a link the tests do not
+  cover: one the core reads and ruma does not fails with `Opening the
+  link failed: not a room alias, room ID, user ID or Matrix link`; one
+  ruma would read and the core does not goes to `files.opener` (a
+  matrix.to link) or is not offered (a `matrix:` URI).
 
 ## Third-party licenses
 
