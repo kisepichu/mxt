@@ -14,7 +14,9 @@ marked **Breaking:**.
   malicious homeserver could get a verification or a cross-signing
   identity of its own accepted, or get encrypted room history, and through
   which a newly created encrypted room could send its first messages
-  unencrypted (RUSTSEC-2026-0699 to RUSTSEC-2026-0704).
+  unencrypted (RUSTSEC-2026-0699 to RUSTSEC-2026-0704). The first start
+  after the update empties the SDK's event cache, which fills again from
+  the homeserver: a room's older messages load again as you scroll up.
 
 ## [0.1.9] - 2026-12-06
 
