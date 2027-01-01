@@ -32,11 +32,11 @@ futures-util = "0.3"
 # policy rejects.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jiff = "1"
-matrix-sdk = { version = "0.19", default-features = false, features = ["e2e-encryption", "sqlite", "rustls-aws-lc-rs"] }
+matrix-sdk = { version = "0.20.1", default-features = false, features = ["e2e-encryption", "sqlite", "rustls-aws-lc-rs"] }
 # Events and sync responses for the tests against `MatrixMockServer`; the
-# version matrix-sdk 0.19.1 uses.
-matrix-sdk-test = "0.19"
-matrix-sdk-ui = { version = "0.19", default-features = false }
+# version matrix-sdk 0.20.1 uses.
+matrix-sdk-test = "0.20.1"
+matrix-sdk-ui = { version = "0.20.1", default-features = false }
 # The MIME type of an upload, guessed from its file name; also the `mime`
 # version matrix-sdk takes. The reverse mapping (extensions of a MIME type)
 # is left out.
@@ -53,9 +53,9 @@ rpassword = "7"
 # Feature-only: the code uses the SDK's ruma through `matrix_sdk::ruma`, and
 # this enables `html-matrix` on it for typed HTML elements (the SDK enables
 # only `html`), and `markdown` for `FormattedBody::markdown`, which turns the
-# composer's Markdown into the HTML body. The version matrix-sdk 0.19.1 uses,
+# composer's Markdown into the HTML body. The version matrix-sdk 0.20.1 uses,
 # so there is one ruma in the tree.
-ruma = { version = "0.17.2", default-features = false, features = ["html-matrix", "markdown"] }
+ruma = { version = "0.18.0", default-features = false, features = ["html-matrix", "markdown"] }
 # Reading the terminal's answer to mxt's own query with a timeout and without
 # std's buffer (`VMIN`/`VTIME`), and the window's size in pixels. The version
 # and features crossterm uses, so this adds nothing to the build.

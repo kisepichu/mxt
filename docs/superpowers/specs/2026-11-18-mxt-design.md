@@ -365,10 +365,10 @@ covered by unit tests.
   timeout of 30 s (120 s until a sync token is stored, which gives the
   initial sync its time budget), presence offline, and a filter with
   lazy-loaded members, a timeline limit of 10, and neither presence nor
-  `m.typing`. It subscribes the SDK's event cache, which computes
-  unread counts and latest events for every room. The set of rooms comes from
-  `Client::rooms()` (joined rooms that are not spaces), updated from each sync
-  response and from room info updates.
+  `m.typing`. The SDK's event cache, always on since matrix-sdk 0.20,
+  computes unread counts and latest events for every room. The set of rooms
+  comes from `Client::rooms()` (joined rooms that are not spaces), updated
+  from each sync response and from room info updates.
 - Timelines: only the open room has a subscribed `Timeline`, built with
   `TimelineFocus::Live { hide_threaded_events: true }`, so replies in
   threads are not among its items (see "Threads"), and while a thread is
@@ -4844,7 +4844,7 @@ at `debug` by the worker (see "Error handling").
 ### Toolchain
 
 The Rust toolchain comes from the flake's pinned nixpkgs (`nixos-unstable`).
-matrix-sdk 0.19 needs Rust 1.96 or later. `nix develop` provides cargo,
+matrix-sdk 0.20 needs Rust 1.96 or later. `nix develop` provides cargo,
 rustc, clippy, rustfmt, rust-analyzer, cargo-deny and prek, so every machine
 and CI use the same version. The version changes only with
 `nix flake update`. `Cargo.toml` declares `rust-version = "1.96"` for builds
@@ -4912,17 +4912,18 @@ Releases. How versions are chosen and a release is cut:
   workflow. Not Nix: a Nix-built binary needs the Nix store's glibc and
   libraries.
 - SQLite: a prebuilt binary can rely neither on the flake's SQLite nor on a
-  system SQLite (Ubuntu 22.04's is older than 3.54.0), and libsqlite3-sys
-  0.38's bundled copy is the affected one (RUSTSEC-2026-0459). The workflow
-  downloads the official amalgamation of a fixed SQLite release, pinned in
-  the workflow, checks it against the SHA3-256 that sqlite.org publishes,
-  builds a static library with the compile options libsqlite3-sys uses for
-  its bundled copy (what matrix-sdk's opt-in `bundled-sqlite` feature would
-  build), and has libsqlite3-sys link it with `SQLITE3_LIB_DIR`,
-  `SQLITE3_INCLUDE_DIR`, `SQLITE3_STATIC=1` and `SQLITE3_NO_PKG_CONFIG=1`
-  (otherwise pkg-config would find the runner's system SQLite first). It
-  then checks that `ldd` or `otool -L` lists no SQLite and that the binary
-  holds the source ID of that SQLite and no other, and prints its version.
+  system SQLite (Ubuntu 22.04's is older than 3.54.0, which fixed
+  RUSTSEC-2026-0459), and matrix-sdk is built without `bundled-sqlite`. The
+  workflow downloads the official amalgamation of a fixed SQLite release,
+  pinned in the workflow, checks it against the SHA3-256 that sqlite.org
+  publishes, builds a static library with the compile options
+  libsqlite3-sys uses for its bundled copy (what matrix-sdk's opt-in
+  `bundled-sqlite` feature would build), and has libsqlite3-sys link it with
+  `SQLITE3_LIB_DIR`, `SQLITE3_INCLUDE_DIR`, `SQLITE3_STATIC=1` and
+  `SQLITE3_NO_PKG_CONFIG=1` (otherwise pkg-config would find the runner's
+  system SQLite first). It then checks that `ldd` or `otool -L` lists no
+  SQLite and that the binary holds the source ID of that SQLite and no
+  other, and prints its version.
 
 ### Installing
 
@@ -4935,7 +4936,7 @@ Releases. How versions are chosen and a release is cut:
   committed `Cargo.lock`, which pins matrix-sdk's stack and
   `libsqlite3-sys`. matrix-sdk is built with `sqlite` and without
   `bundled-sqlite`, so such a build links the system SQLite, which must be
-  SQLite 3.54.0 or newer (RUSTSEC-2026-0459, see `deny.toml`). The build
+  SQLite 3.54.0 or newer (RUSTSEC-2026-0459). The build
   looks for it with `pkg-config`; when pkg-config does not find it, the
   build still links any `libsqlite3` the linker finds, without checking its
   version.

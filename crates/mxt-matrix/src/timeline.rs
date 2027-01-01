@@ -112,7 +112,7 @@ impl Subscription {
                 hide_threaded_events: true,
             },
             Some(root) => TimelineFocus::Thread {
-                root_event_id: event_id(root)?,
+                thread_id: event_id(root)?,
             },
         };
         let built = sdk_room.timeline_builder().with_focus(focus).build().await;
@@ -311,8 +311,9 @@ impl ReactorNames {
         items: impl Iterator<Item = &'a sdk::TimelineItem>,
     ) {
         let unknown: HashSet<&ruma::UserId> = items
-            .filter_map(|item| item.as_event()?.content().reactions())
-            .flat_map(|reactions| reactions.values().flat_map(|senders| senders.keys()))
+            .filter_map(|item| item.as_event())
+            .flat_map(|event| event.reactions().values())
+            .flat_map(|senders| senders.keys())
             .map(|user| &**user)
             .filter(|user| *user != me && !self.0.contains_key(*user))
             .collect();
@@ -660,7 +661,7 @@ fn event_entry(event: &EventTimelineItem, conversion: &Conversion) -> TimelineEn
         TimelineItemContent::MsgLike(msg_like) => (
             msg_like_content(&msg_like.kind),
             msg_like.in_reply_to.as_ref().map(reply_preview),
-            reaction_groups(&msg_like.reactions, &conversion.me, &conversion.names),
+            reaction_groups(event.reactions(), &conversion.me, &conversion.names),
             matches!(&msg_like.kind, MsgLikeKind::Message(message) if message.is_edited()),
             thread_summary(msg_like.thread_summary.as_ref()),
             match &msg_like.kind {
@@ -1216,11 +1217,10 @@ mod tests {
         reactions: usize,
     ) -> Vector<Arc<sdk::TimelineItem>> {
         let count = |items: &Vector<Arc<sdk::TimelineItem>>| -> usize {
-            let reactions = items
+            items
                 .iter()
-                .filter_map(|item| item.as_event()?.content().reactions());
-            reactions
-                .flat_map(|reactions| reactions.values())
+                .filter_map(|item| item.as_event())
+                .flat_map(|event| event.reactions().values())
                 .map(|senders| senders.len())
                 .sum()
         };
@@ -1249,7 +1249,6 @@ mod tests {
             .build()
             .await;
         server.mock_room_state_encryption().plain().mount().await;
-        client.event_cache().subscribe().unwrap();
         let bob = user_id!("@bob:example.org");
         let carol = user_id!("@carol:example.org");
         let dave = user_id!("@dave:example.org");

@@ -243,7 +243,7 @@ async fn a_redacted_message_carries_none() {
     let redaction = EventFactory::new()
         .redaction(&target)
         .sender(&bob)
-        .event_id(&ruma::EventId::parse("$redaction:example.org").unwrap());
+        .event_id(ruma::EventId::parse("$redaction:example.org").unwrap());
     sync(&adapter, redaction).await;
     adapter
         .core

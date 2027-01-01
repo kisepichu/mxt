@@ -122,8 +122,9 @@ a static library with the options of libsqlite3-sys's bundled build, and
 points libsqlite3-sys at it. It then checks that the binary has no dynamic
 SQLite dependency and contains the source ID of exactly that SQLite, and,
 for Linux, that no symbol needs a glibc newer than 2.35. The reason is
-RUSTSEC-2026-0459 (see `deny.toml`): the SQLite that libsqlite3-sys 0.38
-bundles is affected, and Ubuntu 22.04's system SQLite is older than the fix.
+RUSTSEC-2026-0459, fixed in SQLite 3.54.0: mxt does not enable
+libsqlite3-sys's bundled SQLite, and Ubuntu 22.04's system SQLite is older
+than the fix.
 
 Two values in the workflow's `env` are maintained by hand:
 
@@ -132,7 +133,4 @@ Two values in the workflow's `env` are maintained by hand:
   `nix flake update` changes rustc; CI fails while the two differ.
 - `SQLITE_URL` and `SQLITE_SHA3_256` name the SQLite release. To update
   SQLite, take both from the amalgamation's row on
-  <https://sqlite.org/download.html>, and change the release binaries'
-  SQLite version in `deny.toml`, in the comment above the RUSTSEC-2026-0459
-  entry and in its `reason`. Besides the URL, those are the only places that
-  name that version.
+  <https://sqlite.org/download.html>; nothing else names that version.

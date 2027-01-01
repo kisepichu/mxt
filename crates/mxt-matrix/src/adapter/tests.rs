@@ -119,9 +119,6 @@ impl Adapter {
             .build()
             .await;
         server.mock_room_state_encryption().plain().mount().await;
-        // As `SyncLoop::start` does, so the event cache has the messages, as
-        // an edit's target.
-        client.event_cache().subscribe().unwrap();
 
         let (to_core, from_adapter) = mpsc::unbounded_channel();
         let (effects, queue) = mpsc::unbounded_channel();

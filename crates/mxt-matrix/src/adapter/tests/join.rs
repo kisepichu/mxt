@@ -86,12 +86,12 @@ fn failed(error: &str) -> Msg {
 /// the server's member counts.
 fn room_with(id: &str, members: &[&str], invited: u64) -> JoinedRoomBuilder {
     let f = EventFactory::new();
-    let room = JoinedRoomBuilder::new(&room_id(id)).set_room_summary(json!({
+    let room = JoinedRoomBuilder::new(room_id(id)).set_room_summary(json!({
         "m.joined_member_count": members.len(),
         "m.invited_member_count": invited,
     }));
     members.iter().fold(room, |room, member| {
-        room.add_state_event(f.member(&user_id(member)))
+        room.add_state_event(f.member(user_id(member)))
     })
 }
 
@@ -133,7 +133,7 @@ fn invite(room: &str, inviter: &str, is_direct: bool) -> InvitedRoomBuilder {
     }))
     .unwrap()
     .cast_unchecked();
-    InvitedRoomBuilder::new(&room_id(room)).add_state_event(member)
+    InvitedRoomBuilder::new(room_id(room)).add_state_event(member)
 }
 
 impl Adapter {
@@ -190,7 +190,7 @@ impl Adapter {
     /// second sync on, and the SDK computes it in a task of its own.
     async fn latest_event_time(&self, room: &str) -> ruma::MilliSecondsSinceUnixEpoch {
         let id = room_id(room);
-        let latest_events = self.client.latest_events().await;
+        let latest_events = self.client.latest_events().await.unwrap();
         assert!(latest_events.listen_to_room(&id).await.unwrap());
         let room = self.client.get_room(&id).unwrap();
         let computed = async {
@@ -264,8 +264,8 @@ async fn a_link_s_via_reaches_the_request() {
 async fn a_left_room_is_joined_through_its_creators_server() {
     let mut adapter = Adapter::without_rooms().await;
     let room = "!left:example.org";
-    let create = EventFactory::new().create(&user_id("@carol:creator.example"), RoomVersionId::V11);
-    let left = LeftRoomBuilder::new(&room_id(room)).add_state_bulk([create.into()]);
+    let create = EventFactory::new().create(user_id("@carol:creator.example"), RoomVersionId::V11);
+    let left = LeftRoomBuilder::new(room_id(room)).add_state_bulk([create.into()]);
     adapter.server.sync_room(&adapter.client, left).await;
     adapter.mock_join(room, 1).await;
     assert_eq!(
@@ -358,7 +358,7 @@ async fn a_joined_room_is_answered_by_its_id_or_aliases_without_a_request() {
         .expect(0)
         .mount()
         .await;
-    let aliases = EventFactory::new().sender(&user_id(ME)).canonical_alias(
+    let aliases = EventFactory::new().sender(user_id(ME)).canonical_alias(
         Some("#mxt:example.org".try_into().unwrap()),
         vec!["#mxt-old:example.org".try_into().unwrap()],
     );
@@ -381,7 +381,7 @@ async fn a_joined_space_is_an_error_without_a_request() {
     let mut adapter = Adapter::without_rooms().await;
     adapter.mock_join("!space:example.org", 0).await;
     let create = EventFactory::new()
-        .create(&user_id(ME), RoomVersionId::V11)
+        .create(user_id(ME), RoomVersionId::V11)
         .with_space_type();
     let space = room_with("!space:example.org", &[ME], 0).add_state_event(create);
     adapter.server.sync_room(&adapter.client, space).await;
@@ -410,7 +410,7 @@ async fn sync_direct_message_with_bob(adapter: &Adapter) {
     let room = room_with("!dm:example.org", &[ME, BOB, "@carol:example.org"], 0);
     let direct = EventFactory::new()
         .direct()
-        .add_user(user_id(BOB).into(), &room_id("!dm:example.org"));
+        .add_user(user_id(BOB), room_id("!dm:example.org"));
     adapter
         .server
         .mock_sync()
@@ -438,11 +438,11 @@ async fn a_room_in_m_direct_that_the_user_left_is_skipped() {
     let mut adapter = Adapter::without_rooms().await;
     adapter.creates_nothing().await;
     let f = EventFactory::new();
-    let left = f.member(&user_id(BOB)).membership(MembershipState::Leave);
+    let left = f.member(user_id(BOB)).membership(MembershipState::Leave);
     let room = room_with("!dm:example.org", &[ME], 0).add_state_event(left);
     let direct = f
         .direct()
-        .add_user(user_id(BOB).into(), &room_id("!dm:example.org"));
+        .add_user(user_id(BOB), room_id("!dm:example.org"));
     adapter
         .server
         .mock_sync()
@@ -460,11 +460,11 @@ async fn a_room_in_m_direct_whose_person_is_only_invited_is_opened() {
     // The bot's only member event is the user's invite, never answered,
     // as in a room created before the bridge was set up again.
     let f = EventFactory::new();
-    let invited = f.member(&user_id(ME)).invited(&user_id(BOT));
+    let invited = f.member(user_id(ME)).invited(user_id(BOT));
     let room = room_with("!dm:example.org", &[ME], 1).add_state_event(invited);
     let direct = f
         .direct()
-        .add_user(user_id(BOT).into(), &room_id("!dm:example.org"));
+        .add_user(user_id(BOT), room_id("!dm:example.org"));
     adapter
         .server
         .mock_sync()
@@ -488,17 +488,17 @@ async fn a_room_where_the_person_joined_wins_over_a_newer_invited_only_one() {
     adapter.creates_nothing().await;
     let (old, new) = ("!old:example.org", "!new:example.org");
     let f = EventFactory::new();
-    let older = f.text_msg("hello").sender(&user_id(BOB)).server_ts(1_000);
+    let older = f.text_msg("hello").sender(user_id(BOB)).server_ts(1_000);
     let old_room = room_with(old, &[ME, BOB], 0).add_timeline_event(older);
-    let invited = f.member(&user_id(ME)).invited(&user_id(BOB));
-    let newer = f.text_msg("hello?").sender(&user_id(ME)).server_ts(2_000);
+    let invited = f.member(user_id(ME)).invited(user_id(BOB));
+    let newer = f.text_msg("hello?").sender(user_id(ME)).server_ts(2_000);
     let new_room = room_with(new, &[ME], 1)
         .add_state_event(invited)
         .add_timeline_event(newer);
     let direct = f
         .direct()
-        .add_user(user_id(BOB).into(), &room_id(old))
-        .add_user(user_id(BOB).into(), &room_id(new));
+        .add_user(user_id(BOB), room_id(old))
+        .add_user(user_id(BOB), room_id(new));
     adapter
         .server
         .mock_sync()
@@ -541,7 +541,7 @@ async fn a_named_bridged_channel_with_only_the_bot_is_not_its_room() {
     let mut adapter = Adapter::without_rooms().await;
     adapter.creates_nothing().await;
     let name = EventFactory::new()
-        .sender(&user_id(BOT))
+        .sender(user_id(BOT))
         .room_name("general");
     let channel = room_with("!general:example.org", &[ME, BOT], 0)
         .add_state_event(bridge(json!({})))
@@ -584,14 +584,14 @@ async fn heroes_find_a_room_without_a_members_request() {
 async fn with_an_invited_member_one_members_request_decides() {
     let mut adapter = Adapter::without_rooms().await;
     adapter.creates_nothing().await;
-    let f = EventFactory::new().room(&room_id("!dm:example.org"));
+    let f = EventFactory::new().room(room_id("!dm:example.org"));
     let members = [ME, BOB, "@carol:example.org"].map(|member| {
         let membership = if member == BOB || member == ME {
             MembershipState::Join
         } else {
             MembershipState::Invite
         };
-        f.member(&user_id(member)).membership(membership).into_raw()
+        f.member(user_id(member)).membership(membership).into_raw()
     });
     adapter
         .server
@@ -659,15 +659,15 @@ async fn a_pending_direct_invite_from_the_user_is_accepted() {
         .await;
     adapter
         .server
-        .mock_room_join(&room_id(room))
+        .mock_room_join(room_id(room))
         .ok()
         .expect(1)
         .mount()
         .await;
     // The SDK adds an accepted direct invite to `m.direct`, with the
     // room's members.
-    let f = EventFactory::new().room(&room_id(room));
-    let members = [ME, BOB].map(|member| f.member(&user_id(member)).into_raw());
+    let f = EventFactory::new().room(room_id(room));
+    let members = [ME, BOB].map(|member| f.member(user_id(member)).into_raw());
     adapter
         .server
         .mock_get_members()
@@ -805,7 +805,7 @@ async fn pending_invites_reach_the_core_with_their_names_when_they_change() {
     assert_eq!(from_rooms.try_recv(), Ok(Msg::Invites(Vec::new())));
 
     let named = |name: &str| {
-        let event = EventFactory::new().sender(&user_id(BOB)).room_name(name);
+        let event = EventFactory::new().sender(user_id(BOB)).room_name(name);
         invite("!book:example.org", BOB, false).add_state_event(event)
     };
     let book_club = |name: &str| {
@@ -842,7 +842,7 @@ async fn find_room_answers_a_joined_room_by_its_id_or_aliases_without_a_request(
         .expect(0)
         .mount()
         .await;
-    let aliases = EventFactory::new().sender(&user_id(ME)).canonical_alias(
+    let aliases = EventFactory::new().sender(user_id(ME)).canonical_alias(
         Some("#mxt:example.org".try_into().unwrap()),
         vec!["#mxt-old:example.org".try_into().unwrap()],
     );
@@ -947,7 +947,7 @@ async fn find_room_of_an_alias_of_an_invited_room_answers_the_invite() {
         .await;
     adapter
         .server
-        .mock_room_join(&room_id(invited))
+        .mock_room_join(room_id(invited))
         .ok()
         .expect(0)
         .mount()
@@ -973,7 +973,7 @@ async fn find_room_of_a_joined_space_is_an_error() {
         .mount()
         .await;
     let create = EventFactory::new()
-        .create(&user_id(ME), RoomVersionId::V11)
+        .create(user_id(ME), RoomVersionId::V11)
         .with_space_type();
     let space = room_with("!space:example.org", &[ME], 0).add_state_event(create);
     adapter.server.sync_room(&adapter.client, space).await;
@@ -1013,7 +1013,7 @@ async fn find_room_of_a_user_with_a_pending_direct_invite_does_not_accept_it() {
         .await;
     adapter
         .server
-        .mock_room_join(&room_id(room))
+        .mock_room_join(room_id(room))
         .ok()
         .expect(0)
         .mount()
