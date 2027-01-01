@@ -310,6 +310,7 @@ fn text_view(n: u32) -> Effect {
         matches: Vec::new(),
         previews: Vec::new(),
         reactions: Vec::new(),
+        reaction_images: Vec::new(),
     }))
 }
 

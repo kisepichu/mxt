@@ -6,6 +6,7 @@
 //! The timeline's previews share the choice, [`decode`] and [`tmux_sixel`]
 //! (see [`crate::previews`]).
 
+use std::borrow::Borrow;
 use std::io::{self, Cursor, Write as _};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,11 +26,19 @@ use ratatui_image::protocol::sixel::Sixel;
 use ratatui_image::protocol::{Protocol, StatefulProtocol};
 use ratatui_image::{FilterType, FontSize, Image, Resize, StatefulImage};
 use rustix::termios;
+use tracing::debug;
 
 use crate::image_protocol::{self, Choice, Env};
 
-/// How many decoded images are kept.
+/// How many decoded images of messages are kept.
 const KEPT: usize = 4;
+/// How many decoded images of image reactions are kept (design, "Image
+/// reactions"): more than a message view shows, each scaled down to fit
+/// [`REACTION_IMAGE`].
+const KEPT_REACTIONS: usize = 64;
+/// The size in cells of an image reaction's image in the message view
+/// (design, "Image reactions"): a square in cells twice as high as wide.
+pub(crate) const REACTION_IMAGE: Size = Size::new(8, 4);
 /// The most a decoder may allocate, so an image that is small as a file but
 /// huge in pixels fails at once instead of freezing the UI. A 24 megapixel
 /// image in RGBA fits.
@@ -44,6 +53,8 @@ const HALF_BLOCK_CELL: FontSize = FontSize::new(10, 20);
 pub(crate) struct Images {
     encoder: Encoder,
     kept: Recent<ItemRef, Kept>,
+    /// The images of image reactions, by their keys.
+    reactions: Recent<String, Kept>,
     /// An encoding failure found by [`Images::draw`], until
     /// [`Images::take_failure`].
     failure: Option<String>,
@@ -73,6 +84,34 @@ struct Kept {
     image: Prepared,
     /// Whether an encoding failure of the image was found already.
     failed: bool,
+}
+
+impl Kept {
+    /// Draws the image in the top left of `area`, scaled down to fit and
+    /// encoded while drawing, in cells of `font` pixels; the first failure
+    /// to encode it, once.
+    fn draw(&mut self, frame: &mut Frame, area: Rect, font: FontSize) -> Option<String> {
+        let resize = Resize::Fit(Some(FilterType::Triangle));
+        let failure = match &mut self.image {
+            Prepared::Picker(image) => {
+                frame.render_stateful_widget(StatefulImage::new().resize(resize), area, image);
+                image
+                    .last_encoding_result()
+                    .and_then(Result::err)
+                    .map(|error| error.to_string())
+            }
+            Prepared::TmuxSixel(image) => match image.encoded(&resize, area.as_size(), font) {
+                Ok(sixel) => {
+                    frame.render_widget(Image::new(sixel), area);
+                    None
+                }
+                Err(error) => (!self.failed).then(|| error.to_string()),
+            },
+        };
+        let first = failure.filter(|_| !self.failed);
+        self.failed |= first.is_some();
+        first
+    }
 }
 
 enum Prepared {
@@ -119,6 +158,7 @@ impl Images {
         Ok(Images {
             encoder,
             kept: Recent::new(KEPT),
+            reactions: Recent::new(KEPT_REACTIONS),
             failure: None,
         })
     }
@@ -172,12 +212,30 @@ impl Images {
     /// Decodes `bytes`, the image of `item`, unless it is kept already, and
     /// keeps it scaled down to fit `screen` (the terminal's size in cells).
     pub(crate) fn insert(&mut self, item: ItemRef, bytes: &[u8], screen: Size) -> ImageResult<()> {
-        if self.kept.get_mut(&item).is_some() {
-            return Ok(());
+        if self.kept.get_mut(&item).is_none() {
+            let kept = self.prepare(bytes, screen)?;
+            self.kept.insert(item, kept);
         }
+        Ok(())
+    }
+
+    /// Decodes `bytes`, the image of the image reaction with the key `url`,
+    /// unless it is kept already, and keeps it scaled down to fit
+    /// [`REACTION_IMAGE`].
+    pub(crate) fn insert_reaction(&mut self, url: String, bytes: &[u8]) -> ImageResult<()> {
+        if self.reactions.get_mut(url.as_str()).is_none() {
+            let kept = self.prepare(bytes, REACTION_IMAGE)?;
+            self.reactions.insert(url, kept);
+        }
+        Ok(())
+    }
+
+    /// `bytes` decoded and scaled down to fit `within` cells, prepared for
+    /// the encoder.
+    fn prepare(&self, bytes: &[u8], within: Size) -> ImageResult<Kept> {
         let font = self.encoder.font_size();
-        let width = u32::from(screen.width) * u32::from(font.width);
-        let height = u32::from(screen.height) * u32::from(font.height);
+        let width = u32::from(within.width) * u32::from(font.width);
+        let height = u32::from(within.height) * u32::from(font.height);
         let image = decode(bytes, width, height)?;
         let image = match &self.encoder {
             Encoder::Picker(picker) => Prepared::Picker(picker.new_resize_protocol(image)),
@@ -186,14 +244,10 @@ impl Images {
                 encoded: None,
             }),
         };
-        self.kept.insert(
-            item,
-            Kept {
-                image,
-                failed: false,
-            },
-        );
-        Ok(())
+        Ok(Kept {
+            image,
+            failed: false,
+        })
     }
 
     /// Draws the image of `item` in the top left of `area`, scaled down to
@@ -202,31 +256,21 @@ impl Images {
     pub(crate) fn draw(&mut self, frame: &mut Frame, area: Rect, item: &ItemRef) {
         // For sixel that tmux stores, tmux's cell size.
         let font = self.encoder.font_size();
-        let Some(kept) = self.kept.get_mut(item) else {
-            return;
-        };
-        let resize = Resize::Fit(Some(FilterType::Triangle));
-        let failure = match &mut kept.image {
-            Prepared::Picker(image) => {
-                frame.render_stateful_widget(StatefulImage::new().resize(resize), area, image);
-                image
-                    .last_encoding_result()
-                    .and_then(Result::err)
-                    .map(|error| error.to_string())
-            }
-            Prepared::TmuxSixel(image) => match image.encoded(&resize, area.as_size(), font) {
-                Ok(sixel) => {
-                    frame.render_widget(Image::new(sixel), area);
-                    None
-                }
-                Err(error) => (!kept.failed).then(|| error.to_string()),
-            },
-        };
-        if let Some(error) = failure
-            && !kept.failed
-        {
-            kept.failed = true;
+        let kept = self.kept.get_mut(item);
+        if let Some(error) = kept.and_then(|kept| kept.draw(frame, area, font)) {
             self.failure = Some(error);
+        }
+    }
+
+    /// Draws the image of the image reaction with the key `url` as
+    /// [`Images::draw`] draws a message's, once it is kept. A failure to
+    /// encode it is only logged at `debug`, as a failed fetch is: its label
+    /// stays alone (design, "Image reactions").
+    pub(crate) fn draw_reaction(&mut self, frame: &mut Frame, area: Rect, url: &str) {
+        let font = self.encoder.font_size();
+        let kept = self.reactions.get_mut(url);
+        if let Some(error) = kept.and_then(|kept| kept.draw(frame, area, font)) {
+            debug!("an image reaction's image could not be encoded: {error}");
         }
     }
 
@@ -245,6 +289,7 @@ impl Images {
         Images {
             encoder: Encoder::TmuxSixel(cell),
             kept: Recent::new(KEPT),
+            reactions: Recent::new(KEPT_REACTIONS),
             failure: None,
         }
     }
@@ -489,8 +534,12 @@ impl<K: PartialEq, V> Recent<K, V> {
     }
 
     /// The value of `key`, which becomes the most recently used.
-    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
-        let index = self.entries.iter().position(|(k, _)| k == key)?;
+    fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: PartialEq + ?Sized,
+    {
+        let index = self.entries.iter().position(|(k, _)| k.borrow() == key)?;
         let entry = self.entries.remove(index);
         self.entries.push(entry);
         self.entries.last_mut().map(|(_, value)| value)

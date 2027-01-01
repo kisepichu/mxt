@@ -465,15 +465,21 @@ impl App {
     /// and a text message, a notice or an emote its link previews in full
     /// (`LinkPreview::view_text`; design, "Link previews in the message
     /// view"). Either comes with the lines of who reacted
-    /// (`reaction_lines`), which the view shows as they are now: it is a
-    /// snapshot. An image or a sticker that is still a local echo is
-    /// refused: the adapter fetches media by remote event. Keys resolved
-    /// again after it are resolved in normal mode, the mode the tui opens
-    /// the view's editor in.
+    /// (`reaction_lines`) and the message's image reactions, whose images
+    /// are fetched unless previews are off (design, "Image reactions"),
+    /// which the view shows as they are now: it is a snapshot. An image or
+    /// a sticker that is still a local echo is refused: the adapter fetches
+    /// media by remote event. Keys resolved again after it are resolved in
+    /// normal mode, the mode the tui opens the view's editor in.
     pub(super) fn view_message(&mut self, effects: &mut Vec<Effect>) {
         let (Some(room), Some(item)) = (&self.open_room, self.timeline.cursor_item()) else {
             return;
         };
+        let reaction_images: Vec<_> = item.reaction_images().collect();
+        let urls: Vec<String> = reaction_images
+            .iter()
+            .map(|image| image.url.clone())
+            .collect();
         let content = match &item.content {
             MessageContent::Image { .. } | MessageContent::Sticker { .. }
                 if matches!(item.id, ItemRef::Local(_)) =>
@@ -490,6 +496,7 @@ impl App {
                 size: *size,
                 dimensions: *dimensions,
                 reactions: reaction_lines(item, &self.me),
+                reaction_images,
             },
             MessageContent::Sticker { body, dimensions } => ViewContent::Image {
                 item: item.id.clone(),
@@ -497,6 +504,7 @@ impl App {
                 size: None,
                 dimensions: *dimensions,
                 reactions: reaction_lines(item, &self.me),
+                reaction_images,
             },
             content => {
                 let text = content.plain_text();
@@ -527,11 +535,12 @@ impl App {
                     matches,
                     previews,
                     reactions: reaction_lines(item, &self.me),
+                    reaction_images,
                 }
             }
         };
-        let fetch = matches!(content, ViewContent::Image { .. })
-            && self.settings.image_preview != ImagePreview::Off;
+        let images = self.settings.image_preview != ImagePreview::Off;
+        let fetch = matches!(content, ViewContent::Image { .. }) && images;
         effects.push(Effect::Ui(UiEffect::OpenView(content)));
         if fetch {
             effects.push(Effect::Matrix(MatrixEffect::FetchImage {
@@ -539,7 +548,17 @@ impl App {
                 item: item.id.clone(),
             }));
         }
-        self.view = Some(View::Message(item.id.clone()));
+        if images {
+            effects.extend(
+                urls.iter().map(|url| {
+                    Effect::Matrix(MatrixEffect::FetchReactionImage { url: url.clone() })
+                }),
+            );
+        }
+        self.view = Some(View::Message {
+            item: item.id.clone(),
+            reaction_images: urls,
+        });
         self.editor = Some(EditorMode::Normal);
     }
 
@@ -552,6 +571,7 @@ impl App {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         };
         effects.push(Effect::Ui(UiEffect::OpenView(content)));
         self.view = Some(View::Help);
@@ -580,7 +600,7 @@ impl App {
 
     /// Whether the open view is the message view of `item`.
     fn shows_message(&self, item: &ItemRef) -> bool {
-        matches!(&self.view, Some(View::Message(viewed)) if viewed == item)
+        matches!(&self.view, Some(View::Message { item: viewed, .. }) if viewed == item)
     }
 
     /// `Msg::ImageFetched`: only for the item the open view shows; an image
@@ -593,6 +613,23 @@ impl App {
     ) {
         if self.shows_message(&item) {
             effects.push(Effect::Ui(UiEffect::ShowImage { item, bytes }));
+        }
+    }
+
+    /// `Msg::ReactionImageFetched`: only while the open view shows an image
+    /// reaction with the key `url`; otherwise dropped.
+    pub(super) fn reaction_image_fetched(
+        &mut self,
+        url: String,
+        bytes: MediaBytes,
+        effects: &mut Vec<Effect>,
+    ) {
+        if let Some(View::Message {
+            reaction_images, ..
+        }) = &self.view
+            && reaction_images.contains(&url)
+        {
+            effects.push(Effect::Ui(UiEffect::ShowReactionImage { url, bytes }));
         }
     }
 
@@ -693,7 +730,7 @@ impl App {
         }
         self.drop_wanted_previews();
         self.highlight = None;
-        if matches!(self.view, Some(View::Message(_))) {
+        if matches!(self.view, Some(View::Message { .. })) {
             self.close_view(effects);
         }
         self.picker = None;
@@ -868,16 +905,19 @@ impl App {
 
 /// The message view's lines of who reacted to `item` (design, "Who
 /// reacted"): one per reaction in the order the timeline shows them,
-/// `<key> <names>`, the senders in their order (oldest first) joined by
-/// `, `, each written `you` when it is `me`, else as its name, else as its
-/// user ID. A line break in a name or a key would split its line, so each
-/// control character and each line or paragraph separator in them is
-/// written as a space.
+/// `<label> <names>`, the label the key or `[image <place>]` (see
+/// [`ReactionGroup::label`](crate::timeline::ReactionGroup::label)), the
+/// senders in their order (oldest first) joined by `, `, each written
+/// `you` when it is `me`, else as its name, else as its user ID. A line
+/// break in a name or a key would split its line, so each control
+/// character and each line or paragraph separator in them is written as a
+/// space.
 fn reaction_lines(item: &TimelineItem, me: &UserId) -> Vec<String> {
     item.shown_reactions()
         .iter()
-        .map(|group| {
-            let mut line = one_line(&group.key).into_owned();
+        .enumerate()
+        .map(|(index, group)| {
+            let mut line = one_line(&group.label(index + 1)).into_owned();
             for (n, sender) in group.senders.iter().enumerate() {
                 line.push_str(if n == 0 { " " } else { ", " });
                 let name = if sender.user == *me {

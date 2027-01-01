@@ -24,7 +24,7 @@ use mxt_core::settings::ImagePreview;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::widgets::ListState;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::clipboard::SharedRegister;
 use crate::composer::{Composer, Composers};
@@ -340,8 +340,11 @@ impl Tui {
     /// - `OpenView` replaces the message view and `CloseView` drops it with
     ///   its edits; `ViewNormal` puts its editor in normal mode as edtui's
     ///   `<Esc>` does. `ShowImage` decodes the image for the view (see
-    ///   [`Images::insert`]); a failure becomes `Msg::EffectFailed`. Without
-    ///   previews it does nothing (the core does not fetch images then).
+    ///   [`Images::insert`]); a failure becomes `Msg::EffectFailed`.
+    ///   `ShowReactionImage` decodes an image reaction's image for it (see
+    ///   [`Images::insert_reaction`]); a failure is only logged at `debug`,
+    ///   and the reaction's label stays alone. Without previews both do
+    ///   nothing (the core does not fetch images then).
     /// - `ShowPreview` hands the image to the previews' worker, and
     ///   `PreviewFailed` leaves the preview out; both do nothing without
     ///   previews.
@@ -406,6 +409,15 @@ impl Tui {
                 };
                 if let Err(error) = shown {
                     msgs.push(cannot_show(error));
+                }
+            }
+            UiEffect::ShowReactionImage { url, bytes } => {
+                let inserted = self
+                    .images
+                    .as_mut()
+                    .map(|images| images.insert_reaction(url, bytes.as_bytes()));
+                if let Some(Err(error)) = inserted {
+                    debug!("an image reaction's image could not be decoded: {error}");
                 }
             }
             UiEffect::ShowPreview { preview, bytes } => {

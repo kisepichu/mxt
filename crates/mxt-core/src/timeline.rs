@@ -92,11 +92,33 @@ pub struct ReactionGroup {
     pub mine: bool,
 }
 
+/// What the key of an image reaction starts with (design, "Image
+/// reactions"): MSC4027 lets a reaction's key be the `mxc://` URI of an
+/// image, which bridges send for custom emoji (mautrix-slack and
+/// mautrix-discord) and for every LINE reaction (beeper/line).
+const IMAGE_KEY: &str = "mxc://";
+
 impl ReactionGroup {
     /// How many reacted with the key: the number of senders, so the count
     /// the timeline shows and the list of who reacted always agree.
     pub fn count(&self) -> usize {
         self.senders.len()
+    }
+
+    /// The key when it is the `mxc://` URI of an image (design, "Image
+    /// reactions").
+    pub fn image(&self) -> Option<&str> {
+        self.key.starts_with(IMAGE_KEY).then_some(self.key.as_str())
+    }
+
+    /// What the key shows as at `place` under the message, counted from 1
+    /// as `message.react`'s `index` counts: `[image <place>]` for an image
+    /// reaction, whose URI says nothing to a reader, otherwise the key.
+    pub fn label(&self, place: usize) -> Cow<'_, str> {
+        match self.image() {
+            Some(_) => Cow::Owned(format!("[image {place}]")),
+            None => Cow::Borrowed(&self.key),
+        }
     }
 }
 
@@ -215,6 +237,28 @@ impl TimelineItem {
     pub fn shown_reactions(&self) -> &[ReactionGroup] {
         &self.reactions
     }
+
+    /// The image reactions among [`TimelineItem::shown_reactions`], each
+    /// with its label at its place (see [`ReactionGroup::label`]), in that
+    /// order.
+    pub fn reaction_images(&self) -> impl Iterator<Item = ReactionImage> + '_ {
+        self.shown_reactions()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| {
+                let url = group.image()?.to_owned();
+                let label = group.label(index + 1).into_owned();
+                Some(ReactionImage { label, url })
+            })
+    }
+}
+
+/// An image reaction of a message (design, "Image reactions"): its label,
+/// `[image <place>]`, and its key, the image's `mxc://` URI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionImage {
+    pub label: String,
+    pub url: String,
 }
 
 /// A link preview that a message carries, as the sender's client or bridge

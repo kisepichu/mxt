@@ -1237,6 +1237,20 @@ fn the_emoji_picker_toggles_each_shown_reaction_with_its_own_key() {
 }
 
 #[test]
+fn the_emoji_picker_labels_an_image_reaction_by_its_place_and_toggles_its_key() {
+    let mut app = opened();
+    let like = "mxc://local.beeper.com/like";
+    let reactions = vec![group("👍", &[ALICE]), group(like, &[ALICE])];
+    reset(
+        &mut app,
+        vec![with(msg(1), |item| item.reactions = reactions)],
+    );
+    keys(&mut app, "+");
+    assert_eq!(app.picker().unwrap().items[1].label, "[image 2]");
+    assert_eq!(keys(&mut app, "<C-n><CR>"), vec![toggle(1, like)]);
+}
+
+#[test]
 fn the_emoji_picker_without_reactions_lists_the_common_emoji_first() {
     let mut app = opened();
     reset(&mut app, vec![msg(1)]);

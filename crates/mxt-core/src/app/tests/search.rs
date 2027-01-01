@@ -25,6 +25,7 @@ fn message_view(text: &str, matches: Vec<Range<usize>>) -> Effect {
         matches,
         previews: Vec::new(),
         reactions: Vec::new(),
+        reaction_images: Vec::new(),
     }))
 }
 
@@ -123,6 +124,7 @@ fn the_message_views_matches_are_in_its_text_not_in_the_reaction_lines() {
             matches: vec![0..5, 11..16],
             previews: Vec::new(),
             reactions: vec!["👍 @hello:example.org".into()],
+            reaction_images: Vec::new(),
         }))]
     );
 }

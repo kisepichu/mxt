@@ -355,6 +355,7 @@ fn enter_on_a_sticker_shows_its_image_in_the_message_view() {
                 size: None,
                 dimensions: Some((256, 256)),
                 reactions: Vec::new(),
+                reaction_images: Vec::new(),
             })),
             Effect::Matrix(MatrixEffect::FetchImage {
                 room: id(C),

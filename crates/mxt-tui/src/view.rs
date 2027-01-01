@@ -9,7 +9,7 @@ use mxt_core::app::{App, CommandLine, Focus, LineKind, StatusKind};
 use mxt_core::effect::ViewContent;
 use mxt_core::msg::{EditorMode, SyncState};
 use mxt_core::room::{Badge, RoomName, RoomSummary};
-use mxt_core::timeline::{Draft, ItemRef, TimelineEntry, TimelineItem};
+use mxt_core::timeline::{Draft, ItemRef, ReactionImage, TimelineEntry, TimelineItem};
 use ratatui::Frame;
 use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -22,7 +22,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::clipboard::SharedRegister;
 use crate::composer::Composer;
 use crate::editor::Editor;
-use crate::image_view::Images;
+use crate::image_view::{Images, REACTION_IMAGE};
 use crate::overlay::{self, Overlays};
 use crate::previews::Previews;
 use crate::timeline_view::{MAX_SHOWN_NEWER, TimelinePane, file_size, newer_items};
@@ -131,13 +131,22 @@ pub(crate) struct Panes<'a> {
     pub(crate) overlays: &'a mut Overlays,
 }
 
+/// The rows of an image reaction's tile in the message view: its image,
+/// then its label.
+const REACTION_TILE_ROWS: u16 = REACTION_IMAGE.height + 1;
+/// The columns between two tiles of image reactions in the message view.
+const REACTION_TILE_GAP: u16 = 2;
+
 /// The full-screen message view (design, "Terminal adapter and the
 /// composer"): a scratch editor holding the message's text, or an image's
-/// details with the image below them.
+/// details with the image below them, and the images of the message's
+/// image reactions at the bottom.
 pub(crate) struct View {
     pub(crate) editor: Editor,
     /// The item of an image message.
     image: Option<ItemRef>,
+    /// The message's image reactions (design, "Image reactions").
+    reaction_images: Vec<ReactionImage>,
 }
 
 impl View {
@@ -150,19 +159,21 @@ impl View {
     /// "Search and jumps"): the editor draws a selection reversed, and a
     /// selection's style replaces a highlight's.
     pub(crate) fn new(content: ViewContent, register: SharedRegister) -> View {
-        let (mut text, matches, previews, reactions, image) = match content {
+        let (mut text, matches, previews, reactions, reaction_images, image) = match content {
             ViewContent::Text {
                 text,
                 matches,
                 previews,
                 reactions,
-            } => (text, matches, previews, reactions, None),
+                reaction_images,
+            } => (text, matches, previews, reactions, reaction_images, None),
             ViewContent::Image {
                 item,
                 name,
                 size,
                 dimensions,
                 reactions,
+                reaction_images,
             } => {
                 let details: Vec<String> = size
                     .map(file_size)
@@ -174,7 +185,15 @@ impl View {
                 } else {
                     format!("{name}\n{}", details.join(GAP))
                 };
-                (text, Vec::new(), Vec::new(), reactions, Some(item))
+                let matches = Vec::new();
+                (
+                    text,
+                    matches,
+                    Vec::new(),
+                    reactions,
+                    reaction_images,
+                    Some(item),
+                )
             }
         };
         let highlights = match_highlights(&text, &matches);
@@ -191,21 +210,46 @@ impl View {
         }
         let mut editor = Editor::new(&text, register);
         editor.state.set_highlights(highlights);
-        View { editor, image }
+        View {
+            editor,
+            image,
+            reaction_images,
+        }
     }
 
-    /// Whether the view is an image's.
+    /// Whether the view draws images: an image message's, or its image
+    /// reactions'.
     pub(crate) fn has_image(&self) -> bool {
-        self.image.is_some()
+        self.image.is_some() || !self.reaction_images.is_empty()
     }
 
-    /// Over `area`: the editor, and for an image the image a row below
-    /// the details, once `images` keeps it. The details take the rows they
+    /// Over `area`: with `images`, the image reactions' tiles at the bottom
+    /// (see `reaction_tiles`), each image once `images` keeps it; above
+    /// them the editor, and for an image the image a row below the
+    /// details, once `images` keeps it. The details take the rows they
     /// need, up to a limit of half the height inside the block, the limit
     /// never under two rows, and scroll within it, so that many reaction
     /// lines leave the image room.
-    fn draw(&mut self, frame: &mut Frame, area: Rect, images: Option<&mut Images>) {
+    fn draw(&mut self, frame: &mut Frame, area: Rect, mut images: Option<&mut Images>) {
         let block = Block::new().padding(Padding::horizontal(1));
+        let area = match images.as_deref_mut() {
+            Some(images) => {
+                let (above, tiles) = reaction_tiles(area, &self.reaction_images);
+                for (tile, reaction) in tiles {
+                    let [image, label] = Layout::vertical([
+                        Constraint::Length(REACTION_IMAGE.height),
+                        Constraint::Length(1),
+                    ])
+                    .areas(tile);
+                    let width = REACTION_IMAGE.width.min(image.width);
+                    images.draw_reaction(frame, Rect { width, ..image }, &reaction.url);
+                    let (label_spans, _) = fit(&[(&reaction.label, PLAIN)], tile.width.into());
+                    frame.render_widget(Line::from(label_spans), label);
+                }
+                above
+            }
+            None => area,
+        };
         let Some(item) = &self.image else {
             self.editor.draw(frame, area, block, true);
             return;
@@ -224,6 +268,53 @@ impl View {
         }
         self.editor.draw(frame, details, block, true);
     }
+}
+
+/// The tiles of the image reactions `images` in the message view `area`
+/// (design, "Image reactions"), at its bottom within the padding, after a
+/// gap row: each one the image, `REACTION_IMAGE` in cells, over the
+/// label, as wide as the wider of the two, two columns from the next, in
+/// rows of tiles that wrap at the width. They take at most half of the
+/// view's rows with the gap; the tiles past that are left out, and with
+/// room for no row, or for no image across, all are. The area left above
+/// them, and each tile with its reaction.
+fn reaction_tiles(area: Rect, images: &[ReactionImage]) -> (Rect, Vec<(Rect, &ReactionImage)>) {
+    let inner = Block::new().padding(Padding::horizontal(1)).inner(area);
+    let most_rows = (inner.height / 2).saturating_sub(1) / REACTION_TILE_ROWS;
+    if images.is_empty() || most_rows == 0 || inner.width < REACTION_IMAGE.width {
+        return (area, Vec::new());
+    }
+    let (mut row, mut x): (u16, u16) = (0, 0);
+    let mut placed = Vec::with_capacity(images.len());
+    for image in images {
+        let label = u16::try_from(text_width(&image.label)).unwrap_or(u16::MAX);
+        let width = label.max(REACTION_IMAGE.width).min(inner.width);
+        if x > 0 && u32::from(x) + u32::from(width) > u32::from(inner.width) {
+            (row, x) = (row + 1, 0);
+        }
+        if row == most_rows {
+            break;
+        }
+        placed.push((row, x, width, image));
+        x = x.saturating_add(width).saturating_add(REACTION_TILE_GAP);
+    }
+    let rows = placed.last().map_or(0, |&(row, ..)| row + 1);
+    let height = rows * REACTION_TILE_ROWS;
+    let top = inner.bottom() - height;
+    let tiles = placed.into_iter().map(|(row, x, width, image)| {
+        let tile = Rect::new(
+            inner.x + x,
+            top + row * REACTION_TILE_ROWS,
+            width,
+            REACTION_TILE_ROWS,
+        );
+        (tile, image)
+    });
+    let above = Rect {
+        height: area.height - height - 1,
+        ..area
+    };
+    (above, tiles.collect())
 }
 
 /// The search's matches in `text`, byte ranges on character boundaries
@@ -1174,6 +1265,7 @@ pub(crate) mod tests {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         }
     }
 
@@ -1299,6 +1391,7 @@ pub(crate) mod tests {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         };
         let mut view = View::new(content, register.clone());
         type_in_view(&mut app, &mut view, "wllviWy");
@@ -1321,6 +1414,7 @@ pub(crate) mod tests {
             matches: vec![9..15, 22..27],
             previews: Vec::new(),
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         };
         let mut view = View::new(content, SharedRegister::default());
         screen.draw(&app, Some(&mut view));
@@ -1366,6 +1460,7 @@ pub(crate) mod tests {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: reactions(),
+            reaction_images: Vec::new(),
         };
         let view = View::new(content, SharedRegister::default());
         assert_eq!(
@@ -1378,6 +1473,7 @@ pub(crate) mod tests {
             size: Some(2048),
             dimensions: Some((640, 480)),
             reactions: reactions(),
+            reaction_images: Vec::new(),
         };
         let view = View::new(content, SharedRegister::default());
         assert_eq!(
@@ -1396,6 +1492,7 @@ pub(crate) mod tests {
                 "Second\nhttps://www.example.org/b".to_owned(),
             ],
             reactions: vec!["👍 Alice, you".to_owned()],
+            reaction_images: Vec::new(),
         };
         let view = View::new(content, SharedRegister::default());
         assert_eq!(
@@ -1416,6 +1513,7 @@ pub(crate) mod tests {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: vec![line],
+            reaction_images: Vec::new(),
         };
         let mut view = View::new(content, SharedRegister::default());
         // 38 columns inside the padding: 6 full rows, then 13 columns.
@@ -1462,6 +1560,7 @@ pub(crate) mod tests {
             size: Some(2048),
             dimensions: Some((640, 480)),
             reactions,
+            reaction_images: Vec::new(),
         };
         // 18 rows of details in a view 20 rows high: the first 10, the gap,
         // then the image.
@@ -1482,10 +1581,64 @@ pub(crate) mod tests {
             size: None,
             dimensions: None,
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         };
         let (rows, image_row) = draw_image_view(sticker, 20);
         assert_eq!(rows, ["a happy cat", ""]);
         assert_eq!(image_row, 2);
+    }
+
+    #[test]
+    fn image_reactions_show_their_images_over_their_labels_at_the_views_bottom() {
+        let like = "mxc://local.beeper.com/like";
+        let party = "mxc://example.org/party";
+        let mut images = Images::tmux_sixel_in(ratatui_image::FontSize::new(10, 20));
+        let mut png = Vec::new();
+        image::RgbImage::new(80, 80)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        // Only the first one's image has arrived.
+        images.insert_reaction(like.to_owned(), &png).unwrap();
+        let image = |label: &str, url: &str| ReactionImage {
+            label: label.into(),
+            url: url.into(),
+        };
+        let content = ViewContent::Text {
+            text: "hi".to_owned(),
+            matches: Vec::new(),
+            previews: Vec::new(),
+            reactions: vec![
+                "👍 Alice".to_owned(),
+                "[image 2] Bob".to_owned(),
+                "[image 3] you".to_owned(),
+            ],
+            reaction_images: vec![image("[image 2]", like), image("[image 3]", party)],
+        };
+        let mut view = View::new(content, SharedRegister::default());
+        assert!(view.has_image());
+        // A view of 19 rows above the bottom line: half of them hold one row
+        // of tiles, 4 rows of images and their labels, after the gap row.
+        let mut screen = Screen::of(40, 20, RoomListLayout::default());
+        screen.images = Some(images);
+        screen.draw(&app(), Some(&mut view));
+        let rows = screen_rows(&screen);
+        assert_eq!(
+            rows[..6],
+            [
+                " hi",
+                "",
+                " 👍 Alice",
+                " [image 2] Bob",
+                " [image 3] you",
+                ""
+            ]
+        );
+        assert_eq!(rows[13], "");
+        // Each tile as wide as its label, two columns apart.
+        assert_eq!(rows[18], " [image 2]  [image 3]");
+        let sixel = |x, y| screen.cell(x, y).symbol().starts_with('\u{1b}');
+        assert!(sixel(1, 14));
+        assert!(!sixel(12, 14));
     }
 
     #[test]
@@ -1501,6 +1654,7 @@ pub(crate) mod tests {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: vec!["👍 Alice, you".to_owned()],
+            reaction_images: Vec::new(),
         };
         let mut view = View::new(content, register.clone());
         type_in_view(&mut app, &mut view, "ggVGy");

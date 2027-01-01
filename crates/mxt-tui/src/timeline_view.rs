@@ -1003,7 +1003,9 @@ fn fit_end(text: Cow<'_, str>, style: Style, width: usize) -> Span<'_> {
 }
 
 /// `key count` chips in [`TimelineItem::shown_reactions`]'s order, the
-/// count being the number of senders; the user's own reactions are bold.
+/// count being the number of senders, an image reaction's key shown as
+/// `[image <place>]` (see [`ReactionGroup::label`]); the user's own
+/// reactions are bold.
 fn reactions(groups: &[ReactionGroup]) -> Vec<Part<'_>> {
     let mut parts = Vec::with_capacity(groups.len() * 3);
     for (index, group) in groups.iter().enumerate() {
@@ -1011,7 +1013,7 @@ fn reactions(groups: &[ReactionGroup]) -> Vec<Part<'_>> {
             parts.push(Part::new("  ", PLAIN));
         }
         let style = if group.mine { BOLD } else { PLAIN };
-        parts.push(Part::new(group.key.as_str(), style));
+        parts.push(Part::new(group.label(index + 1), style));
         parts.push(Part::new(format!(" {}", group.count()), style));
     }
     parts
@@ -2574,6 +2576,18 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(text(&bold), "🎉 1");
+    }
+
+    #[test]
+    fn an_image_reaction_s_chip_shows_its_place_instead_of_its_uri() {
+        let mut entry = remote(0, 1);
+        if let TimelineEntry::Item(item) = &mut entry {
+            item.reactions = vec![
+                group("👍", &["@alice:example.org"], false),
+                group("mxc://local.beeper.com/like", &["@me:example.org"], true),
+            ];
+        }
+        assert_eq!(text(&last_row(entry, None)), "👍 1  [image 2] 1");
     }
 
     #[test]

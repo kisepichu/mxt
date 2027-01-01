@@ -62,7 +62,10 @@ label, and `:notify` shows its setting (see [Commands](#commands)).
 In the timeline, each message has a header with its time, the sender, and
 `(edited)`, `sending…` or `failed` when they apply. A reply's header is
 followed by a row `> name: text` of the message it replies to, and
-reactions follow the message as `👍 2` (yours in bold). Images show as
+reactions follow the message as `👍 2` (yours in bold). A reaction that is
+an image, as bridges send custom emoji and LINE reactions, shows as
+`[image N]`, `N` its place among the message's reactions (`👍 2  [image 2]
+1`). Images show as
 `[image: name 800x600]`, files as `[file: name 1.2 MiB]`, and also
 `[sticker: …]`, `(deleted)`, `(unable to decrypt)` (the key may still
 arrive) and `(unsupported: …)`. An image's or a sticker's preview follows
@@ -268,7 +271,9 @@ each of its link previews after an empty line: its title, its whole
 description and its URL. The lines are part of the view's text, so `y` and
 the view's `/` see them, while the timeline's `yy` copies the message
 alone. The view shows the reactions as they were when it opened; open it
-again for newer ones.
+again for newer ones. Unless `ui.image_preview = "off"`, the images of
+image reactions show at the bottom of the view, each over its label
+(`[image 2]`), in up to half of the view's height.
 
 A message that failed for a passing reason, such as a lost connection, also
 goes out by itself once the sync is back; `R` is for the others.
@@ -276,7 +281,8 @@ goes out by itself once the sync is back; `R` is for the others.
 The emoji picker lists, before you type, the reactions already on the
 message in the order they are shown under it, yours among them, so `+<CR>`
 toggles the first one and `+<C-n><CR>` the second; then the common
-reactions and every other emoji, each once. Typing searches shortcodes and
+reactions and every other emoji, each once. An image reaction is listed
+as `[image N]`, as under the message. Typing searches shortcodes and
 names. Up to mxt 0.1.5, your own reactions came first, then the common
 ones.
 
