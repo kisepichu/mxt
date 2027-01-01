@@ -279,7 +279,8 @@ fn link_items(urls: &[String], query: &str) -> Vec<PickerItem> {
 /// the item first, in the order the timeline shows them (others' and the
 /// user's own), each toggling its own key, as `message.react`'s `index`
 /// does, and labelled with it, so two reactions with one emoji (`❤` and
-/// `❤️`) can be told apart; then the most common reactions, then every
+/// `❤️`) can be told apart, an image reaction as `[image <place>]` (see
+/// [`ReactionGroup::label`]); then the most common reactions, then every
 /// other emoji in `emojis` order. A query ranks every emoji, each toggling
 /// the key from [`reaction_key`].
 fn emoji_items(query: &str, shown: &[ReactionGroup]) -> Vec<PickerItem> {
@@ -297,12 +298,16 @@ fn emoji_items(query: &str, shown: &[ReactionGroup]) -> Vec<PickerItem> {
     let mut listed: HashSet<&str> = HashSet::new();
     let mut items: Vec<PickerItem> = shown
         .iter()
-        .map(|group| {
+        .enumerate()
+        .map(|(index, group)| {
             let emoji = Emoji::get(&group.key);
             if let Some(emoji) = emoji {
                 listed.insert(emoji.as_str());
             }
-            let label = emoji.map_or_else(|| group.key.clone(), |emoji| emoji.label_as(&group.key));
+            let label = emoji.map_or_else(
+                || group.label(index + 1).into_owned(),
+                |emoji| emoji.label_as(&group.key),
+            );
             item(label, group.key.clone())
         })
         .collect();

@@ -300,8 +300,10 @@ The main types in `mxt-core`:
 - UI state: focus (room list, timeline, composer), mode, keymap resolver
   state, picker state, the line editors' texts and cursors (see "Line
   editing"), the command line and search histories and the history line
-  being browsed, the open view (a message's item, or a help view: `:help`,
-  `:map` or `:messages`), cursor positions, the last known viewport of each
+  being browsed, the open view (a message's item with the keys of its image
+  reactions, added after 0.1.9, see "Image reactions" in "Files and
+  images"; or a help view: `:help`, `:map` or `:messages`), cursor
+  positions, the last known viewport of each
   pane, terminal focus (initially focused), the status message and the
   history of status messages (`:messages`), the last search pattern and
   whether it is highlighted (see "Search and jumps"), the pending invites
@@ -700,7 +702,8 @@ covered by unit tests.
   for mention completion); the senders of old reactions that only back
   pagination brought, in a larger room, may have none and show as user
   IDs. The timeline's chips do not change: `key count`, the count being
-  the number of senders.
+  the number of senders (an image reaction's key shows as `[image N]`
+  after 0.1.9, see "Image reactions" in "Files and images").
 - Redaction: a sent message is redacted with `Room::redact` directly, not
   through the send queue, so a refused redaction is reported at once and
   never blocks the queue. A local echo is aborted instead.
@@ -994,7 +997,9 @@ covered by unit tests.
   fetched, and refused after the download if it is larger. `FetchPreview`,
   for previews in the timeline (added after 0.1.4), also asks the server to
   scale an unencrypted image without a thumbnail, and takes stickers too
-  (see "Images in the timeline").
+  (see "Images in the timeline"). `FetchReactionImage`, for the images of
+  image reactions in the message view (added after 0.1.9), fetches a
+  reaction's `mxc://` key (see "Image reactions" in "Files and images").
 - Sync path: phase 0 decided on classic `/sync` for the target homeserver,
   and only that path is implemented (see "Phase 0 findings"). The core
   receives the same `Msg`s either way, so another path could be added in
@@ -1290,6 +1295,8 @@ covered by unit tests.
   the message follow: `<key> <names>`, the names joined by `, `, oldest
   reaction first, the user's own written `you`, and a sender without a
   name as their user ID (`👍 Alice, Bob, you`, `🎉 @bob:example.org`).
+  An image reaction's key is its label, `[image N]` (`[image 2] Alice`;
+  added after 0.1.9, see "Image reactions" in "Files and images").
   For text the lines follow the text after an empty line; for an image or
   a sticker they follow its details (the name, then the size and
   dimensions) after an empty line, so they come under the info line and
@@ -1713,7 +1720,9 @@ instead, and it never takes more than half of the width.
   line of the body). Reactions follow the body on a line of `key count`
   chips, the user's own in bold, in the order of
   `TimelineItem::shown_reactions`, which the emoji picker and
-  `message.react`'s `index` use too (see "Action registry").
+  `message.react`'s `index` use too (see "Action registry"); an image
+  reaction's key shows as `[image N]`, `N` its place in that order
+  (added after 0.1.9, see "Image reactions" in "Files and images").
 - Messages the SDK cannot decrypt yet show `(unable to decrypt)`. Redacted
   messages show `(deleted)`, and messages of other kinds
   `(unsupported: <kind>)`.
@@ -1950,8 +1959,9 @@ most common reactions, then every other emoji, each once (changed after
 0.1.5: the user's own reactions came first, then the common ones). A shown
 entry whose key is not its emoji's fully qualified form (`Emoji::as_str`)
 is labelled with the key as sent, `:heart: ❤` next to `:heart: ❤️`, so two
-reactions with one emoji can be told apart. A query is matched against
-shortcodes and names.
+reactions with one emoji can be told apart, and an image reaction by its
+label, `[image N]` (added after 0.1.9, see "Image reactions" in "Files
+and images"). A query is matched against shortcodes and names.
 
 `]u` opens the topmost unread room in the room list's order other than
 the open one (`pick = "first"`, which skips the open room; changed after
@@ -3933,6 +3943,68 @@ list, so mxt does not offer an event-level mention list.
     image (`ViewContent::Image`, with its body as the name); on a thread
     root with replies, `<CR>` on it inside its thread does (see
     `message.enter` under "Threads").
+- Image reactions (added after 0.1.9, the owner's question). MSC4027 lets
+  a reaction's key be the `mxc://` URI of an image, and bridges send them:
+  mautrix-slack and mautrix-discord for custom emoji (with their
+  `custom_emoji_reactions`, on by default; the name goes in
+  `com.beeper.reaction.shortcode`), and beeper/line for every LINE
+  reaction, its six predefined ones included, as icons it uploads once and
+  reuses, without a name (`convertReaction`, `pkg/connector/reaction.go`
+  at `d8b7762`). Before, mxt showed the URI as the key.
+  - Wherever a reaction's key is shown, a key that starts with `mxc://`
+    shows as `[image N]`, `N` its place under the message counted from 1,
+    as `message.react`'s `index` and `g1` … `g9` count
+    (`ReactionGroup::label`): in the timeline's chips (`👍 2  [image 2]
+    1`), the emoji picker's entries and the message view's lines of who
+    reacted (`[image 2] Alice, you`). The key sent stays the URI, so
+    toggling one joins or removes it as before. A bridge's name in
+    `com.beeper.reaction.shortcode` is not shown: the SDK's
+    `ReactionInfo` holds only the reaction's timestamp and send state
+    (matrix-sdk-ui `timeline/event_item/mod.rs:830-835`), not its
+    content, and beeper/line sends none.
+  - The message view draws their images. `ViewContent::Text` and
+    `ViewContent::Image` carry `reaction_images`, a `ReactionImage {
+    label, url }` per image reaction in the shown order
+    (`TimelineItem::reaction_images`), and unless `ui.image_preview =
+    "off"` the core asks for each with `MatrixEffect::FetchReactionImage
+    { url }`, after `OpenView` and an image's `FetchImage`. The core's
+    view keeps the keys (`View::Message { item, reaction_images }`) and
+    passes `Msg::ReactionImageFetched { url, bytes }` on as
+    `UiEffect::ShowReactionImage { url, bytes }` only while it shows that
+    key; an answer after the view closed or changed is dropped.
+  - The matrix adapter fetches the key as an image message without a
+    thumbnail and without a size: a key that is not a valid MXC URI
+    (ruma's `MxcUri::is_valid`) asks for nothing; otherwise the server's
+    640 by 480 thumbnail, scaled and not animated, the file when that
+    fails, refused above 10 MiB after the download, through the media
+    cache, so the icon a bridge reuses on many messages is downloaded
+    once. A failure answers nothing and is logged at `debug` without the
+    key: the label stays alone in the view. There is no timeout, as for
+    `FetchImage`: the fetch holds no slot.
+  - The tui adapter lays the images out at the bottom of the view, below
+    the text, or below an image message's image, after a gap row: a tile
+    per reaction, its image 8 columns by 4 rows (`REACTION_IMAGE`, a
+    square in cells twice as high as wide) over its label, as wide as the
+    wider of the two, the tiles 2 columns apart in rows that wrap at the
+    width inside the view's padding, with at most as many rows of tiles
+    as fit with the gap row in half of the view's height. The tiles past
+    them are left out, and a view under 12 rows high, or narrower than an
+    image, shows none. The editor (the text, or an image's details and
+    the image) gets the rows above. The images are decoded scaled down to
+    fit a tile and kept apart from the messages' images, up to 64 by key
+    (`KEPT_REACTIONS`), so an icon on many messages is decoded once, and
+    drawn as the view's image is (`StatefulImage`, or `Image` for tmux's
+    sixel, `Resize::Fit`: never larger than the image). A decoding or
+    encoding failure is logged at `debug` and leaves the label alone,
+    where the view's own image reports its failure in the status line.
+    The tiles stay put while the editor scrolls, so tmux's sixel needs
+    nothing more; a view with tiles is a view with an image when it
+    closes (`View::has_image`), after which the next frame clears the
+    screen for tmux's sixel.
+  - Not in the timeline's chips: a chip is one row, where half blocks
+    would draw 2 by 2 pixels, and with tmux's sixel each image would be
+    one more placement whose every move clears the screen (see "Drawing"
+    in "Images in the timeline").
 
 ### Clipboard and terminal focus
 

@@ -44,6 +44,7 @@ mod leave;
 mod link_previews;
 mod modes;
 mod previews;
+mod reaction_images;
 mod threads;
 
 const ROOM: &str = "!room:example.org";
@@ -263,6 +264,7 @@ impl Core {
                 | Msg::LocateFailed { .. }
                 | Msg::PreviewFetched { .. }
                 | Msg::PreviewFailed { .. }
+                | Msg::ReactionImageFetched { .. }
                 | Msg::RoomModeChanged { .. }
                 | Msg::EffectFailed { .. }),
             )) => self.reports.push_back(report),

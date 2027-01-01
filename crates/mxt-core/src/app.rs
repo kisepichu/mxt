@@ -102,8 +102,13 @@ enum Motion {
 
 /// What the full-screen view shows (design, "Help views").
 enum View {
-    /// A message's text or image: the item under the cursor when it opened.
-    Message(ItemRef),
+    /// A message's text or image: the item under the cursor when it opened,
+    /// and the keys of its image reactions then, whose images it shows
+    /// (design, "Image reactions").
+    Message {
+        item: ItemRef,
+        reaction_images: Vec<String>,
+    },
     /// `:help`, `:map` or `:messages`: text the core generated when it
     /// opened.
     Help,
@@ -369,6 +374,9 @@ impl App {
             Msg::Downloaded { path } => self.downloaded(path, &mut effects),
             Msg::ImageFetched { item, bytes } => self.image_fetched(item, bytes, &mut effects),
             Msg::ImageUnavailable { item, reason } => self.image_unavailable(&item, &reason),
+            Msg::ReactionImageFetched { url, bytes } => {
+                self.reaction_image_fetched(url, bytes, &mut effects);
+            }
             Msg::PreviewsWanted { timeline, previews } => {
                 self.previews_wanted(&timeline, previews, &mut effects);
             }

@@ -407,6 +407,7 @@ fn message_view_opens_and_closes() {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         }))]
     );
     assert!(app.view_open());
@@ -483,6 +484,7 @@ fn the_message_view_lists_who_reacted_in_the_order_of_the_chips() {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: vec!["👍 Alice, you".into(), "🎉 @bob:example.org".into()],
+            reaction_images: Vec::new(),
         }))]
     );
 }
@@ -519,6 +521,7 @@ fn the_message_view_of_an_image_or_a_sticker_lists_who_reacted_too() {
             size: None,
             dimensions: None,
             reactions: vec!["🎉 @bob:example.org".into()],
+            reaction_images: Vec::new(),
         })))
     );
     keys_in(&mut app, "q", Some(EditorMode::Normal));
@@ -531,6 +534,7 @@ fn the_message_view_of_an_image_or_a_sticker_lists_who_reacted_too() {
             size: Some(2048),
             dimensions: Some((640, 480)),
             reactions: vec!["👍 you".into()],
+            reaction_images: Vec::new(),
         })))
     );
 }
@@ -597,6 +601,7 @@ fn the_message_view_of_a_text_a_notice_or_an_emote_shows_its_link_previews() {
         matches,
         previews: previews(),
         reactions: Vec::new(),
+        reaction_images: Vec::new(),
     };
     // The search's matches stay in the text.
     keys(&mut app, "/hello<CR>");
@@ -639,6 +644,7 @@ fn the_message_view_of_a_file_or_an_image_leaves_its_link_previews_out() {
             size: None,
             dimensions: None,
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         }
     );
     keys(&mut app, "k");
@@ -649,6 +655,7 @@ fn the_message_view_of_a_file_or_an_image_leaves_its_link_previews_out() {
             matches: Vec::new(),
             previews: Vec::new(),
             reactions: Vec::new(),
+            reaction_images: Vec::new(),
         }
     );
 }

@@ -1,9 +1,9 @@
-use super::timeline::{item, local, msg, opened, remote, reset, status};
+use super::timeline::{item, local, msg, opened, reacted, remote, reset, status};
 use super::*;
 use crate::effect::ViewContent;
 use crate::rich::{Block, CodeRun, Inline, MentionTarget, RichText, Style};
 use crate::settings::{ImagePreview, ImageProtocol};
-use crate::timeline::{ItemRef, MediaBytes, MessageContent, TimelineEntry};
+use crate::timeline::{ItemRef, MediaBytes, MessageContent, ReactionImage, TimelineEntry};
 
 const C: &str = "!c:example.org";
 
@@ -98,6 +98,7 @@ fn image_view(n: u32) -> Effect {
         size: Some(2048),
         dimensions: Some((640, 480)),
         reactions: Vec::new(),
+        reaction_images: Vec::new(),
     }))
 }
 fn fetch(n: u32) -> Effect {
@@ -119,6 +120,19 @@ fn unavailable(app: &mut App, n: u32, reason: &str) -> Vec<Effect> {
     app.update(Msg::ImageUnavailable {
         item: remote(n),
         reason: reason.into(),
+    })
+}
+/// The keys of two image reactions, as beeper/line and mautrix-slack send
+/// them.
+const LIKE: &str = "mxc://local.beeper.com/like";
+const PARTY: &str = "mxc://example.org/party";
+fn fetch_reaction(url: &str) -> Effect {
+    matrix(MatrixEffect::FetchReactionImage { url: url.into() })
+}
+fn reaction_fetched(app: &mut App, url: &str) -> Vec<Effect> {
+    app.update(Msg::ReactionImageFetched {
+        url: url.into(),
+        bytes: png(),
     })
 }
 
@@ -446,6 +460,85 @@ fn an_image_that_arrives_after_its_view_closed_is_dropped() {
     assert_eq!(fetched(&mut app, 1), vec![]);
     assert_eq!(unavailable(&mut app, 1, "timed out"), vec![]);
     assert_eq!(app.status(), None);
+}
+
+#[test]
+fn the_view_labels_image_reactions_by_place_fetches_and_shows_their_images() {
+    let mut app = opened();
+    let reactions = vec![
+        group("👍", &["@alice:example.org", ME]),
+        group(LIKE, &["@bob:example.org"]),
+        group(PARTY, &[ME]),
+    ];
+    reset(&mut app, vec![reacted(msg(1), reactions)]);
+    let image = |label: &str, url: &str| ReactionImage {
+        label: label.into(),
+        url: url.into(),
+    };
+    assert_eq!(
+        keys(&mut app, "<CR>"),
+        vec![
+            ui(UiEffect::OpenView(ViewContent::Text {
+                text: "message 1".into(),
+                matches: Vec::new(),
+                previews: Vec::new(),
+                reactions: vec![
+                    "👍 @alice:example.org, you".into(),
+                    "[image 2] @bob:example.org".into(),
+                    "[image 3] you".into(),
+                ],
+                reaction_images: vec![image("[image 2]", LIKE), image("[image 3]", PARTY)],
+            })),
+            fetch_reaction(LIKE),
+            fetch_reaction(PARTY),
+        ]
+    );
+    assert_eq!(
+        reaction_fetched(&mut app, LIKE),
+        vec![ui(UiEffect::ShowReactionImage {
+            url: LIKE.into(),
+            bytes: png(),
+        })]
+    );
+    // The image of a key the view does not show, and one after the view
+    // closed, are dropped.
+    assert_eq!(
+        reaction_fetched(&mut app, "mxc://example.org/other"),
+        vec![]
+    );
+    keys_in(&mut app, "q", Some(EditorMode::Normal));
+    assert_eq!(reaction_fetched(&mut app, PARTY), vec![]);
+}
+
+#[test]
+fn an_image_s_view_fetches_its_image_then_its_reactions_images_unless_previews_are_off() {
+    let liked = || reacted(image(1), vec![group(LIKE, &["@bob:example.org"])]);
+    let view = ui(UiEffect::OpenView(ViewContent::Image {
+        item: remote(1),
+        name: "cat.png".into(),
+        size: Some(2048),
+        dimensions: Some((640, 480)),
+        reactions: vec!["[image 1] @bob:example.org".into()],
+        reaction_images: vec![ReactionImage {
+            label: "[image 1]".into(),
+            url: LIKE.into(),
+        }],
+    }));
+    let mut app = opened();
+    reset(&mut app, vec![liked()]);
+    assert_eq!(
+        keys(&mut app, "<CR>"),
+        vec![view.clone(), fetch(1), fetch_reaction(LIKE)]
+    );
+
+    let off = Settings {
+        image_preview: ImagePreview::Off,
+        ..Settings::default()
+    };
+    let mut app = app_in(off, vec![]);
+    keys(&mut app, "<CR>");
+    reset(&mut app, vec![liked()]);
+    assert_eq!(keys(&mut app, "<CR>"), vec![view]);
 }
 
 #[test]

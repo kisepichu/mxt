@@ -366,6 +366,9 @@ async fn run_effects(
                     };
                     running.spawn(answered(&to_core, "Loading the image failed", fetched));
                 }
+                Some(MatrixEffect::FetchReactionImage { url }) => {
+                    running.spawn(fetch_reaction_image(client.clone(), url, to_core.clone()));
+                }
                 Some(MatrixEffect::FetchPreview { room, preview }) => {
                     let open = ItemTimelines::of(&main, &thread, &room);
                     let (limit, to_core) = (files.preview_timeout, to_core.clone());
@@ -487,6 +490,19 @@ async fn fetch_preview(
         }
     };
     let _ = to_core.send(answer);
+}
+
+/// `MatrixEffect::FetchReactionImage`: answers `Msg::ReactionImageFetched`
+/// with the image, and nothing when it fails, which only `debug` logs,
+/// without the key: an image that does not load leaves its label alone in
+/// the message view (design, "Image reactions").
+async fn fetch_reaction_image(client: Client, url: String, to_core: UnboundedSender<Msg>) {
+    match media::fetch_reaction_image(&client, &url).await {
+        Ok(bytes) => {
+            let _ = to_core.send(Msg::ReactionImageFetched { url, bytes });
+        }
+        Err(error) => debug!("an image reaction's image could not be fetched: {error}"),
+    }
 }
 
 /// Queues the messages and uploads one at a time, in the order they were

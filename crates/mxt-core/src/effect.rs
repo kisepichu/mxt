@@ -10,7 +10,7 @@ use crate::keys::Key;
 use crate::mention::RenderedBody;
 use crate::resolver::TimerId;
 use crate::room::NotificationMode;
-use crate::timeline::{ItemRef, MediaBytes, PreviewRef};
+use crate::timeline::{ItemRef, MediaBytes, PreviewRef, ReactionImage};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -197,6 +197,13 @@ pub enum MatrixEffect {
         room: RoomId,
         item: ItemRef,
     },
+    /// The image of an image reaction for the message view (design, "Image
+    /// reactions"): `url`, the reaction's key, an `mxc://` URI; answered
+    /// with `Msg::ReactionImageFetched`, and with nothing when it fails,
+    /// which the matrix adapter logs at `debug`.
+    FetchReactionImage {
+        url: String,
+    },
     /// The image of `preview` for the timeline (design, "Images in the
     /// timeline"): an image message's or a sticker's own, a thumbnail when
     /// there is one, or the image of one of the item's link previews;
@@ -254,7 +261,11 @@ pub enum MatrixEffect {
 /// What the message view shows. A message's `reactions` are one line per
 /// reaction shown under it, in that order, with who reacted (design, "Who
 /// reacted"), which the view appends after an empty line; empty for the
-/// help views and for a message without reactions.
+/// help views and for a message without reactions. Its
+/// `reaction_images` are its image reactions, in the same order, whose
+/// images the view draws under their labels once
+/// `UiEffect::ShowReactionImage` brings them (design, "Image reactions");
+/// empty for the help views.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewContent {
     /// The text for the scratch editor: a message's or a help view's. A
@@ -273,6 +284,7 @@ pub enum ViewContent {
         matches: Vec<Range<usize>>,
         previews: Vec<String>,
         reactions: Vec<String>,
+        reaction_images: Vec<ReactionImage>,
     },
     /// An image message or a sticker: its name (a sticker's body), size and
     /// dimensions, which the reaction lines follow, and the image once
@@ -283,6 +295,7 @@ pub enum ViewContent {
         size: Option<u64>,
         dimensions: Option<(u32, u32)>,
         reactions: Vec<String>,
+        reaction_images: Vec<ReactionImage>,
     },
 }
 
@@ -309,6 +322,13 @@ pub enum UiEffect {
     /// The image of `item` for the open message view, which shows that item.
     ShowImage {
         item: ItemRef,
+        bytes: MediaBytes,
+    },
+    /// The image of the image reaction with the key `url` for the open
+    /// message view, which shows that reaction (design, "Image
+    /// reactions").
+    ShowReactionImage {
+        url: String,
         bytes: MediaBytes,
     },
     /// The fetched image of `preview` for the timeline (design, "Images in

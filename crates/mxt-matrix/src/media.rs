@@ -20,7 +20,7 @@ use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     room::reply::{EnforceThread, Reply},
     ruma::{
-        OwnedEventId, UInt,
+        OwnedEventId, OwnedMxcUri, UInt,
         events::room::{
             ImageInfo, MediaSource,
             message::{AddMentions, MessageType, ReplyWithinThread},
@@ -181,17 +181,7 @@ pub(crate) async fn fetch_preview(
     let bytes = match (thumbnail, &source) {
         (Some((thumbnail, _)), _) => fetch(client, thumbnail).await?,
         (None, MediaSource::Plain(_)) => {
-            let (width, height) = THUMBNAIL_SIZE;
-            let settings = MediaThumbnailSettings::new(width.into(), height.into());
-            let format = MediaFormat::Thumbnail(settings);
-            match fetch_as(client, source.clone(), format).await {
-                Ok(bytes) => bytes,
-                Err(error) if file_fits => {
-                    debug!("the server's thumbnail for a preview failed: {error}");
-                    fetch(client, source).await?
-                }
-                Err(error) => return Err(error),
-            }
+            server_thumbnail_or_file(client, source, file_fits).await?
         }
         (None, MediaSource::Encrypted(_)) if file_fits => fetch(client, source).await?,
         (None, MediaSource::Encrypted(_)) => return Err(Error::TooLargeToPreview),
@@ -200,6 +190,46 @@ pub(crate) async fn fetch_preview(
         return Err(Error::TooLargeToPreview);
     }
     Ok(bytes.into())
+}
+
+/// `MatrixEffect::FetchReactionImage` (design, "Image reactions"): the
+/// image at `url`, an image reaction's key, as for an image message
+/// without a thumbnail whose info gives no size: the server's thumbnail of
+/// `THUMBNAIL_SIZE`, scaled and not animated, else the file, refused above
+/// `PREVIEW_LIMIT` after the download. A key that is not a valid `mxc://`
+/// URI is refused without a request. Through the SDK's media cache, so the
+/// image of a reaction a bridge sends on many messages (beeper/line uploads
+/// each kind of reaction once) is fetched once.
+pub(crate) async fn fetch_reaction_image(client: &Client, url: &str) -> Result<MediaBytes, Error> {
+    let uri = OwnedMxcUri::from(url);
+    if !uri.is_valid() {
+        return Err(Error::InvalidMxcUri);
+    }
+    let bytes = server_thumbnail_or_file(client, MediaSource::Plain(uri), true).await?;
+    if !fits_preview(bytes.len() as u64) {
+        return Err(Error::TooLargeToPreview);
+    }
+    Ok(bytes.into())
+}
+
+/// For plain media, the server's thumbnail of `THUMBNAIL_SIZE`, scaled and
+/// not animated, and when that request fails the file, if `file_fits`.
+async fn server_thumbnail_or_file(
+    client: &Client,
+    source: MediaSource,
+    file_fits: bool,
+) -> Result<Vec<u8>, Error> {
+    let (width, height) = THUMBNAIL_SIZE;
+    let settings = MediaThumbnailSettings::new(width.into(), height.into());
+    let format = MediaFormat::Thumbnail(settings);
+    match fetch_as(client, source.clone(), format).await {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if file_fits => {
+            debug!("the server's thumbnail failed, fetching the file: {error}");
+            fetch(client, source).await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The thread an upload goes into: its root, and its timeline, whose latest

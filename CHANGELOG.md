@@ -8,6 +8,16 @@ marked **Breaking:**.
 
 ## [Unreleased]
 
+### Added
+
+- Image reactions, which bridges send for custom emoji (Slack, Discord)
+  and for every LINE reaction, show as `[image N]` instead of their
+  `mxc://` URI: under the message (`👍 2  [image 2] 1`), in the emoji
+  picker and in the message view's list of who reacted, `N` being the
+  reaction's place, as `g1` … `g9` count. `<CR>` on the message shows
+  their images at the bottom of the view, each over its label, unless
+  `ui.image_preview = "off"`.
+
 ### Fixed
 
 - matrix-sdk 0.20.1, with fixes for vulnerabilities through which a

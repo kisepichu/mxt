@@ -165,7 +165,7 @@ impl App {
         self.timeline_viewport = None;
         self.jump_wait = None;
         self.drop_wanted_previews();
-        if matches!(self.view, Some(View::Message(_))) {
+        if matches!(self.view, Some(View::Message { .. })) {
             self.close_view(effects);
         }
         self.mention_menu = None;

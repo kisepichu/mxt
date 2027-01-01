@@ -175,6 +175,12 @@ pub enum Msg {
         item: ItemRef,
         reason: String,
     },
+    /// The image of the image reaction with the key `url`, answering
+    /// `MatrixEffect::FetchReactionImage`.
+    ReactionImageFetched {
+        url: String,
+        bytes: MediaBytes,
+    },
     /// The tui adapter's list of the previews it wants for the shown
     /// timeline (design, "Images in the timeline"): the images of the
     /// remote items on or near the timeline pane, an item's own image or a
