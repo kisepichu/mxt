@@ -1318,9 +1318,9 @@ mod tests {
         let f = EventFactory::new();
         let direct = f
             .direct()
-            .add_user(bot.to_owned().into(), dm)
-            .add_user(bob.to_owned().into(), joined)
-            .add_user(carol.to_owned().into(), lazy);
+            .add_user(bot.to_owned(), dm)
+            .add_user(bob.to_owned(), joined)
+            .add_user(carol.to_owned(), lazy);
         let invite = f.member(me).invited(bot).server_ts(march_1_22h_utc());
         server
             .mock_sync()

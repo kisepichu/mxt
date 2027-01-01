@@ -18,7 +18,10 @@ use matrix_sdk::{
 };
 use mxt_core::{ids::Timestamp, timeline::ThreadSummary};
 use serde_json::json;
-use wiremock::ResponseTemplate;
+use wiremock::{
+    Mock, ResponseTemplate,
+    matchers::{method, path_regex},
+};
 
 use super::*;
 
@@ -44,9 +47,9 @@ async fn sync(adapter: &Adapter, messages: &[(&str, u64, Option<&str>)]) {
     let room_id = ruma::RoomId::parse(ROOM).unwrap();
     let mut joined = JoinedRoomBuilder::new(&room_id);
     for &(id, ts, fallback) in messages {
-        let mut message = factory.text_msg(id).event_id(&sdk_event(id)).server_ts(ts);
+        let mut message = factory.text_msg(id).event_id(sdk_event(id)).server_ts(ts);
         if let Some(fallback) = fallback {
-            message = message.in_thread(&sdk_event(ROOT), &sdk_event(fallback));
+            message = message.in_thread(sdk_event(ROOT), sdk_event(fallback));
         }
         joined = joined.add_timeline_event(message);
     }
@@ -515,6 +518,15 @@ fn refusal(status: u16, errcode: &str) -> ResponseTemplate {
     }))
 }
 
+/// Requests for an event by its ID in any room, answered with `answer`:
+/// `mock_room_event` adds its path only in `ok`, so with any other answer it
+/// would answer every `GET`.
+fn room_event(answer: ResponseTemplate) -> Mock {
+    Mock::given(method("GET"))
+        .and(path_regex("^/_matrix/client/v3/rooms/[^/]+/event/"))
+        .respond_with(answer)
+}
+
 /// Bob's events in `ROOM`, as the homeserver gives them by their ID.
 fn bobs_events() -> EventFactory {
     let room_id = ruma::RoomId::parse(ROOM).unwrap();
@@ -556,12 +568,9 @@ async fn locate_event_answers_from_the_event_cache_without_a_request() {
             item(entries, &remote(plain)).is_some()
         })
         .await;
-    adapter
-        .server
-        .mock_room_event()
-        .ok_with_template(refusal(404, "M_NOT_FOUND"))
+    room_event(refusal(404, "M_NOT_FOUND"))
         .expect(0)
-        .mount()
+        .mount(adapter.server.server())
         .await;
 
     for (event, place) in [
@@ -585,10 +594,10 @@ async fn locate_event_reads_an_event_the_cache_lacks_with_one_request() {
     let (threaded, plain) = ("$threaded:example.org", "$plain:example.org");
     let in_thread = factory
         .text_msg("in a thread")
-        .event_id(&sdk_event(threaded))
-        .in_thread(&sdk_event(ROOT), &sdk_event(ROOT));
+        .event_id(sdk_event(threaded))
+        .in_thread(sdk_event(ROOT), sdk_event(ROOT));
     serve_event(&adapter, in_thread.into_event()).await;
-    let in_no_thread = factory.text_msg("in no thread").event_id(&sdk_event(plain));
+    let in_no_thread = factory.text_msg("in no thread").event_id(sdk_event(plain));
     serve_event(&adapter, in_no_thread.into_event()).await;
 
     assert_eq!(
@@ -617,20 +626,20 @@ async fn locate_event_answers_unknown_for_events_the_main_timeline_never_shows()
     for event in [
         factory
             .room_topic("Plans")
-            .event_id(&sdk_event(topic))
+            .event_id(sdk_event(topic))
             .into_event(),
         factory
             .reaction(&target, "👍")
-            .event_id(&sdk_event(reaction))
+            .event_id(sdk_event(reaction))
             .into_event(),
         factory
             .redaction(&target)
-            .event_id(&sdk_event(redaction))
+            .event_id(sdk_event(redaction))
             .into_event(),
         factory
             .text_msg("* hello!")
             .edit(&target, fixed)
-            .event_id(&sdk_event(edit))
+            .event_id(sdk_event(edit))
             .into_event(),
     ] {
         serve_event(&adapter, event).await;
@@ -652,12 +661,9 @@ async fn locate_event_answers_unknown_when_the_homeserver_refuses_the_event() {
     let missing = "$missing:example.org";
     for (status, errcode) in [(404, "M_NOT_FOUND"), (403, "M_FORBIDDEN")] {
         // Verified when dropped, at the end of each round.
-        let _refused = adapter
-            .server
-            .mock_room_event()
-            .ok_with_template(refusal(status, errcode))
+        let _refused = room_event(refusal(status, errcode))
             .expect(1)
-            .mount_as_scoped()
+            .mount_as_scoped(adapter.server.server())
             .await;
         assert_eq!(
             locate(&mut adapter, missing).await,
@@ -670,14 +676,10 @@ async fn locate_event_answers_unknown_when_the_homeserver_refuses_the_event() {
 #[tokio::test]
 async fn locate_event_answers_locate_failed_for_other_failures() {
     let mut adapter = Adapter::start().await;
-    // Not `error500()`: before `ok_with_template` adds the path, the mock
-    // answers every `GET`. The test client does not retry.
-    adapter
-        .server
-        .mock_room_event()
-        .ok_with_template(refusal(500, "M_UNKNOWN"))
+    // The test client does not retry.
+    room_event(refusal(500, "M_UNKNOWN"))
         .expect(1)
-        .mount()
+        .mount(adapter.server.server())
         .await;
     let event = "$event:example.org";
     assert_eq!(

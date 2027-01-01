@@ -59,7 +59,7 @@ async fn leave_sends_one_request_and_answers_nothing() {
     adapter
         .server
         .mock_room_leave()
-        .ok(&room_id)
+        .ok(&*room_id)
         .expect(1)
         .mount()
         .await;
@@ -113,7 +113,7 @@ async fn leaving_an_unknown_room_says_so() {
     adapter
         .server
         .mock_room_leave()
-        .ok(&ruma::RoomId::parse("!unknown:example.org").unwrap())
+        .ok(&*ruma::RoomId::parse("!unknown:example.org").unwrap())
         .expect(0)
         .mount()
         .await;

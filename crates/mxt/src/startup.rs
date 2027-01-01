@@ -115,7 +115,7 @@ async fn connect(
         }
         Err(outcome) => return Err(outcome),
     };
-    let sync = SyncLoop::start(&client).map_err(|error| failure("starting the sync", &error))?;
+    let sync = SyncLoop::start(&client);
     if first_login {
         recover(&client).await?;
     }

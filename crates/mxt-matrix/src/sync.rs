@@ -52,21 +52,18 @@ pub struct SyncLoop {
 }
 
 impl SyncLoop {
-    /// Subscribes the event cache (the SDK computes unread counts and latest
-    /// events from it), then runs `Client::sync_once` in a loop with the
-    /// stored sync token, a long-poll timeout (see `Requests::timeout`),
-    /// presence offline, and a filter with lazy-loaded members, a timeline
-    /// limit of 10, and neither presence nor typing notifications.
-    pub fn start(client: &Client) -> Result<SyncLoop, Error> {
-        client
-            .event_cache()
-            .subscribe()
-            .map_err(matrix_sdk::Error::from)?;
+    /// Runs `Client::sync_once` in a loop with the stored sync token, a
+    /// long-poll timeout (see `Requests::timeout`), presence offline, and a
+    /// filter with lazy-loaded members, a timeline limit of 10, and neither
+    /// presence nor typing notifications. The SDK's event cache, always on
+    /// since matrix-sdk 0.20, computes unread counts and latest events from
+    /// what it brings.
+    pub fn start(client: &Client) -> SyncLoop {
         let (report, state) = watch::channel(SyncState::Starting);
         let (rooms, _) = broadcast::channel(RESPONSES_CAPACITY);
         let mut task = JoinSet::new();
         task.spawn(run(client.clone(), report, rooms.clone()));
-        Ok(SyncLoop { task, state, rooms })
+        SyncLoop { task, state, rooms }
     }
 
     /// The sync state; it changes only when the state does.
